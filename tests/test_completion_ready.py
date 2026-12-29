@@ -1,7 +1,5 @@
 """Completion readiness: on_ready sync + visible errors on silent paths."""
 
-import os
-import sys
 
 
 from thor.csharp import gscompletion as gs_mod

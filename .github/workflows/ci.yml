@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: pipx run ruff check .
+
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            python3-gi python3-venv gir1.2-gtk-3.0 gir1.2-gtksource-4 gir1.2-vte-2.91 \
+            adwaita-icon-theme git xvfb
+      - name: Install Thor
+        run: |
+          /usr/bin/python3 -m venv --system-site-packages .venv
+          .venv/bin/pip install '.[test]' build
+      - name: Self-check
+        run: xvfb-run .venv/bin/thor --doctor
+      - name: Tests
+        env:
+          THOR_REQUIRE_GUI: "1"
+        run: .venv/bin/python -m pytest -q
+      - name: Wheel contains the assets
+        run: |
+          .venv/bin/python -m build --wheel
+          unzip -l dist/*.whl | grep -q thor/data/styles/atom-one-dark.xml
+          unzip -l dist/*.whl | grep -q thor/data/lang/csharp.lang

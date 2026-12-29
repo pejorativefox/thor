@@ -1,7 +1,6 @@
 """Unit tests for server-death handling (headless, no GTK)."""
 
 import os
-import sys
 import tempfile
 import threading
 import time

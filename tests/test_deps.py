@@ -1,7 +1,6 @@
 """Unit tests for startup dependency checks (headless, no GTK)."""
 
 import os
-import sys
 
 
 from thor.csharp import deps, logging_util

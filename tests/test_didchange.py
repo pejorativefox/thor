@@ -4,8 +4,6 @@ Regression tests for the Roslyn 5.9.0 server abort (SIGABRT, NRE in
 RangeToTextSpan) triggered by rangeless textDocument/didChange events.
 """
 
-import os
-import sys
 
 
 from thor.csharp import roslyn

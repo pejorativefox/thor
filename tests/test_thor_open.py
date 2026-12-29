@@ -1,18 +1,14 @@
 """Unit tests for thor-open script and out-of-tree target resolution."""
 
-import importlib.machinery
 import os
-import subprocess
 import tempfile
-import pytest
 
-from thor.app import _resolve_initial_target_with_lines, _split_location_arg
+from conftest import load_script
+from thor.app import _resolve_initial_target_with_lines
 
 
 def _load_thor_open():
-    path = os.path.join(os.path.dirname(__file__), "..", "thor-open")
-    loader = importlib.machinery.SourceFileLoader("thor_open", path)
-    return loader.load_module()
+    return load_script("thor-open")
 
 
 def test_thor_open_parse_location():

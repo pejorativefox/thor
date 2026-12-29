@@ -5,8 +5,6 @@ the popup's own handler AND via view-level forwarding when the popup never
 receives focus.
 """
 
-import os
-import sys
 import types
 
 import pytest
@@ -179,14 +177,14 @@ def test_focus_stays_in_editor_through_show_nav_filter():
         for _ in range(20):
             while Gtk.events_pending():
                 Gtk.main_iteration()
-        assert view.has_focus(), "show stole editor focus"
+        assert view.is_focus() and not popup.is_active(), "show stole editor focus"
         assert not popup.is_focus()
         popup.move_selection(1)
         popup.update_filter("Wr")
         for _ in range(10):
             while Gtk.events_pending():
                 Gtk.main_iteration()
-        assert view.has_focus(), "nav/filter stole editor focus"
+        assert view.is_focus() and not popup.is_active(), "nav/filter stole editor focus"
     finally:
         popup.destroy()
         win.destroy()

@@ -4,6 +4,7 @@ import os
 import tempfile
 
 import thor.project as projectmode
+from conftest import load_script
 
 
 def test_is_unsafe_root():
@@ -16,10 +17,7 @@ def test_is_unsafe_root():
 
 
 def _code_module():
-    from importlib.machinery import SourceFileLoader
-
-    path = os.path.join(os.path.dirname(__file__), "..", "thor-code")
-    return SourceFileLoader("thor_code", path).load_module()
+    return load_script("thor-code")
 
 
 def test_code_resolve_target():

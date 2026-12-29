@@ -4,7 +4,6 @@ Headless parts (cache/timeout bridge) run anywhere; Gtk parts need a
 display and follow the same Xvfb-or-skip pattern as test_completion_popup.
 """
 
-import os
 import sys
 
 import pytest

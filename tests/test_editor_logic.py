@@ -1,7 +1,5 @@
 """Unit tests for editor intelligence helpers (headless, no GTK)."""
 
-import os
-import sys
 
 
 from thor.csharp import intelligence as intel
