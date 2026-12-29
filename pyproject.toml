@@ -16,25 +16,21 @@ classifiers = [
     "Topic :: Text Editors",
 ]
 requires-python = ">=3.10"
-dependencies = []
-# System deps (not pip-installable): python3-gi, gir1.2-gtk-3.0, gir1.2-gtksource-4
+dependencies = ["tomli; python_version < '3.11'"]
+# PyGObject, GTK 3, GtkSourceView 4 and VTE come from the distribution;
+# `thor --doctor` names the packages.
 
 [project.urls]
-Homepage = "https://github.com/thor-editor/thor"
-Repository = "https://github.com/thor-editor/thor"
-Issues = "https://github.com/thor-editor/thor/issues"
+Homepage = "https://github.com/pejorativefox/thor"
+Repository = "https://github.com/pejorativefox/thor"
+Issues = "https://github.com/pejorativefox/thor/issues"
 
 [project.scripts]
 thor = "thor.app:main"
-# thor-code / thor-open remain as standalone scripts (thor-code, thor-open);
-# they are installed to ~/.local/bin via ./install.sh. Each window is its
-# own process, so launchers just spawn `thor` with the target path.
-# Mapping them to thor.app:main as console_scripts would bypass that,
-# so only `thor` is exposed as a console_script.
 
 [project.optional-dependencies]
 test = ["pytest", "pytest-xvfb"]
-dev = ["pytest", "pytest-xvfb"]
+dev = ["pytest", "pytest-xvfb", "ruff"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -45,6 +41,26 @@ markers = [
 ]
 xfail_strict = false
 
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
 [tool.setuptools]
- packages = ["thor", "thor.csharp", "thor.project", "thor.terminal", "thor.fuzzy", "thor.find", "thor.gitdiff", "thor.occurrences", "thor.panel_hider", "thor.keybinds", "thor.autoreload", "thor.feature_toggle", "thor.palette"]
- # styles/ and lang/ are installed via ./install.sh to XDG dirs, not via pip.
+# Standalone launchers: they start or focus a `thor` process.
+script-files = ["thor-code", "thor-open"]
+
+[tool.setuptools.packages.find]
+include = ["thor", "thor.*"]
+
+[tool.setuptools.package-data]
+thor = ["data/**/*"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E9", "F", "B006", "B008", "PLE"]
+
+[tool.ruff.lint.per-file-ignores]
+"thor/csharp/common.py" = ["F401"]  # re-exports for the manager's modules
