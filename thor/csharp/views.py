@@ -10,10 +10,6 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-#: Pending hover tooltips are pruned on delivery, but a server that never
-#: answers would grow the dict with every mouse move — evict the oldest.
-_MAX_PENDING_TOOLTIPS = 16
-
 try:
     import gi
 
@@ -31,7 +27,6 @@ from .intelligence import (
     offset_to_position,
     prefix_at,
     should_trigger_completion,
-    xy_of,
 )
 from ..keys import decode_key_event
 
@@ -168,11 +163,10 @@ else:
             self._tracked: dict = {}
             self._change_sources: dict = {}
             self._tab_states: dict = {}
-            # Hover tooltips keyed by request id; stale responses are
-            # dropped instead of overwriting a newer tooltip.
-            self._tooltip_seq = 0
-            self._last_hover_seq = 0
-            self._pending_tooltips: dict = {}
+            self._hover_seq = 0
+            self._hover_word: tuple | None = None
+            self._hover_text: str | None = None
+            self._hover_view = None
 
         @staticmethod
         def _key(obj):
@@ -444,64 +438,44 @@ else:
 
         # -- hover --------------------------------------------------------
         def _on_query_tooltip(self, view, x, y, _keyboard, tooltip, doc) -> bool:
-            if not is_csharp_doc(doc):
-                return False
-            try:
-                bx, by = xy_of(view.window_to_buffer_coords(Gtk.TextWindowType.TEXT, x, y))
-                it = view.get_iter_at_location(bx, by)
-                if it is None:
-                    return False
-                if isinstance(it, tuple):
-                    it = it[0] if it[0] is not None else None
-                if it is None:
-                    return False
-                text = buffer_text(doc)
-                line, char = offset_to_position(text, it.get_offset())
-            except Exception:
-                return False
+            """Show the hover text for the word at (x, y), fetching it first.
+
+            The answer takes a moment and GTK wants one now, so the first
+            query only sends the request; its answer makes GTK ask again.
+            """
             path = doc_path(doc)
-            if not path:
+            if not path or not is_csharp_doc(doc):
                 return False
-            self._tooltip_seq += 1
-            seq = self._tooltip_seq
-            self._last_hover_seq = seq
-            self._pending_tooltips[seq] = tooltip
-            while len(self._pending_tooltips) > _MAX_PENDING_TOOLTIPS:
-                self._pending_tooltips.pop(min(self._pending_tooltips))
-            try:
-                tooltip.set_text("Loading…")
-            except Exception as e:
-                logger.debug(f"ViewTracker tooltip placeholder failed: {e!r}")
-            self.emit("hover-request", path, line, char)
+            bx, by = view.window_to_buffer_coords(Gtk.TextWindowType.WIDGET, x, y)
+            over_text, it = view.get_iter_at_location(bx, by)
+            if not over_text or not (it.inside_word() or it.get_char() == "_"):
+                return False
+            while it.backward_char():
+                if not (it.get_char().isalnum() or it.get_char() == "_"):
+                    it.forward_char()
+                    break
+            text = buffer_text(doc)
+            line, char = offset_to_position(text, it.get_offset())
+            word = (path, line, char, text.split("\n")[line])
+            if word != self._hover_word:
+                self._hover_word, self._hover_text, self._hover_view = word, None, view
+                self._hover_seq += 1
+                self.emit("hover-request", path, line, char)
+            if not self._hover_text:
+                return False
+            tooltip.set_text(self._hover_text)
             return True
 
         def last_hover_seq(self) -> int:
             """Id of the most recent hover request (pairs responses)."""
-            return self._last_hover_seq
+            return self._hover_seq
 
-        def show_hover_text(self, text: str, seq: int | None = None) -> None:
-            """Deliver hover text; responses for older requests are dropped.
-
-            ``seq`` pairs the response with its request (see
-            :meth:`last_hover_seq`). Without it, the newest pending tooltip
-            wins and anything older is discarded as stale.
-            """
-            if seq is None:
-                if not self._pending_tooltips:
-                    return
-                seq = max(self._pending_tooltips)
-            tooltip = self._pending_tooltips.pop(seq, None)
-            # Whatever remains below seq is older than this delivery: drop
-            # it so a late answer cannot overwrite newer content.
-            for old in [s for s in self._pending_tooltips if s < seq]:
-                self._pending_tooltips.pop(old, None)
-            if tooltip is None:
-                logger.debug(f"hover response dropped (stale seq={seq})")
+        def show_hover_text(self, text: str, seq: int) -> None:
+            """Deliver the answer to request *seq*; outdated ones are dropped."""
+            if seq != self._hover_seq:
                 return
-            try:
-                if text:
-                    tooltip.set_text(text)
-                else:
-                    tooltip.set_text("No documentation available.")
-            except Exception as e:
-                logger.debug(f"ViewTracker show hover failed: {e!r}")
+            self._hover_text = text
+            if not text:
+                self._hover_word = None  # e.g. still loading: ask again next time
+            elif self._hover_view is not None and self._hover_view.get_mapped():
+                self._hover_view.trigger_tooltip_query()

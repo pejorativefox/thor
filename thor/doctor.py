@@ -72,6 +72,23 @@ def missing_message() -> str:
     return f"thor: missing {', '.join(required)}\n  {install_hint()}"
 
 
+def launch_problem() -> str | None:
+    """Why a window can't be shown, without loading GTK; None if it should work."""
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return "thor: no graphical session (neither DISPLAY nor WAYLAND_DISPLAY is set)"
+    if importlib.util.find_spec("gi") is None:
+        return missing_message()
+    import gi
+
+    try:
+        for name, version, _label, required in TYPELIBS:
+            if required:
+                gi.require_version(name, version)
+    except ValueError:
+        return missing_message()
+    return None
+
+
 def main() -> int:
     failures = warnings = 0
 
@@ -100,16 +117,14 @@ def main() -> int:
     print("\n-- optional --")
     for command, hint in (
         ("git", "needed for change markers and file colours"),
-        ("thor", "run `pip install -e .` or ./install.sh"),
-        ("thor-code", "run ./install.sh"),
-        ("thor-open", "run ./install.sh"),
+        ("thor", "run ./install.sh, and make sure ~/.local/bin is on your PATH"),
         ("dotnet", "install the .NET SDK for C# support"),
     ):
         check(command, shutil.which(command) is not None, hint)
     roslyn = os.path.expanduser("~/.dotnet/tools/roslyn-language-server")
     check("roslyn-language-server",
           os.path.isfile(roslyn) or shutil.which("roslyn-language-server") is not None,
-          "dotnet tool install --global roslyn-language-server")
+          "dotnet tool install --global --prerelease roslyn-language-server")
 
     print("\n-- logs --")
     for path in (xdg.marker_log_path(), os.path.join(xdg.roslyn_log_dir(), "roslyn-stderr.log")):

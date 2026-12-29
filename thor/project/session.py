@@ -7,6 +7,9 @@ files can hold the only copy of unsaved work)::
     $XDG_STATE_HOME/thor/sessions/<sha256(root)[:32]>.json
     $XDG_STATE_HOME/thor/sessions/<sha256(root)[:32]>-unsaved/<backup>.bak
 
+A window without a project uses the root ``loose:<pid>``. Its session exists
+only while it holds unsaved edits, so one left by a dead process means a crash.
+
 Headless-safe: no GTK import. All window/tab access is duck-typed so unit
 tests can use FakeWindow/FakeDoc stand-ins. GTK-specific work (opening tabs,
 cursor placement) degrades gracefully when the window lacks those methods.
@@ -30,6 +33,7 @@ MAX_TABS = 100
 #: Matches the largest file Thor opens, with room for UTF-8 growth.
 MAX_BACKUP_BYTES = 2 * fileio.MAX_LOAD_BYTES
 MAX_TOTAL_BACKUP_BYTES = 100 * 1024 * 1024
+_LOOSE = "loose:"
 
 
 # ---------------------------------------------------------------------------
@@ -40,6 +44,8 @@ def canonical_root(root: str | None) -> str | None:
     """Normalized absolute realpath of a project root, or None when empty."""
     if not root or not isinstance(root, str):
         return None
+    if root.startswith(_LOOSE):
+        return root
     try:
         return os.path.realpath(os.path.abspath(os.path.expanduser(root)))
     except (OSError, ValueError):
@@ -98,6 +104,65 @@ def get_window_root(window) -> str | None:
     for root in (getattr(browser, "_root_dir", None), getattr(window, "_initial_folder", None)):
         if isinstance(root, str) and root and os.path.isdir(root):
             return canonical_root(root)
+    return None
+
+
+def session_root(window) -> str:
+    """The root to save *window*'s session under."""
+    root = get_window_root(window)
+    return root if root and not _is_unsafe_root(root) else f"{_LOOSE}{os.getpid()}"
+
+
+def is_loose(root: str) -> bool:
+    return root.startswith(_LOOSE)
+
+
+def discard(root: str, base: str | None = None) -> None:
+    """Delete the saved session of *root* and its backups."""
+    shutil.rmtree(unsaved_dir_for_root(root, base=base), ignore_errors=True)
+    try:
+        os.unlink(session_path_for_root(root, base=base))
+    except FileNotFoundError:
+        pass
+
+
+def _is_running(pid: int) -> bool:
+    """Whether *pid* is a Thor process (pids are reused after a reboot)."""
+    if pid == os.getpid():
+        return False  # asked at startup: an earlier process had this pid
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return b"thor" in f.read()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
+def claim_crashed(base: str | None = None) -> str | None:
+    """Take over the session of a crashed window without a project, if any."""
+    own = f"{_LOOSE}{os.getpid()}"
+    folder = _sessions_base(base)
+    try:
+        names = [name for name in os.listdir(folder) if name.endswith(".json")]
+    except OSError:
+        return None
+    for name in names:
+        path = os.path.join(folder, name)
+        try:
+            with open(path, encoding="utf-8") as f:
+                root = json.load(f).get("root")
+            if not isinstance(root, str) or not is_loose(root):
+                continue
+            if _is_running(int(root[len(_LOOSE):])):
+                continue
+            if root != own:
+                # The first rename decides between two windows starting at once.
+                os.rename(path, session_path_for_root(own, base=base))
+                os.rename(path[:-len(".json")] + "-unsaved", unsaved_dir_for_root(own, base=base))
+            return own
+        except (OSError, ValueError, AttributeError):
+            logger.debug("cannot claim session %s", path, exc_info=True)
     return None
 
 
@@ -179,14 +244,15 @@ def _sanitize_backup_name(index: int, path: str | None) -> str:
 def save_for_root(root: str, window, base: str | None = None) -> str | None:
     """Collect window tabs and persist them for root. Returns path or None."""
     canon = canonical_root(root)
-    if not canon or not os.path.isdir(canon):
+    if not canon or window is None:
         return None
-    if _is_unsafe_root(canon):
-        logger.debug("session save: refusing unsafe root %r", canon)
-        return None
-    if window is None:
+    if not is_loose(canon) and (not os.path.isdir(canon) or _is_unsafe_root(canon)):
+        logger.debug("session save: refusing root %r", canon)
         return None
     entries, active = collect_tabs(window)
+    if is_loose(canon) and not any(entry["modified"] for entry in entries):
+        discard(canon, base=base)
+        return None
     session_path = session_path_for_root(canon, base=base)
     unsaved_dir = unsaved_dir_for_root(canon, base=base)
     files: list[dict] = []

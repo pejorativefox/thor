@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3
 """Self-check from a checkout; same as ``thor --doctor``."""
 
 import sys

@@ -435,12 +435,12 @@ class CSharpManager(  # type: ignore[misc]
         if argv is None:
             try:
                 logger.error(f"Roslyn server not found: {configured}. "
-                      "Install: dotnet tool install --global roslyn-language-server")
+                      "Install: dotnet tool install --global --prerelease roslyn-language-server")
             except Exception:
                 pass
             if self.output is not None:
                 self.output.append(f"Roslyn server not found: {configured}\n")
-                self.output.append("Install: dotnet tool install --global roslyn-language-server\n")
+                self.output.append("Install: dotnet tool install --global --prerelease roslyn-language-server\n")
             return
         try:
             from thor import xdg

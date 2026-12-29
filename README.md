@@ -9,7 +9,7 @@ A standalone `GtkSourceView` editor that bakes modern comforts in-process (no li
 - Files are colored by git state, like in VS Code: green means new,
   tan means changed, red means deleted.
 - Open a folder with `Ctrl+Shift+O`, or straight from the terminal:
-  `thor-code [folder]` works like `code .` (focuses the live window when
+  `thor [folder]` works like `code .` (focuses the live window when
   the folder is already open; `--new-window` forces a duplicate).
 
 **Quick file opener**
@@ -41,8 +41,7 @@ A standalone `GtkSourceView` editor that bakes modern comforts in-process (no li
 **Your files are safe**
 - Closing a tab or window with unsaved changes asks first. A failed save
   says why and keeps the tab open.
-- With a folder open, unsaved edits are backed up every few seconds and come
-  back after a crash. Windows without a folder have no such backup.
+- Unsaved edits are backed up every few seconds and come back after a crash.
 - Encoding, line endings, permissions and symlinks are kept as they were.
   Binary files and files over 20 MB are not opened for editing.
 
@@ -72,8 +71,8 @@ A standalone `GtkSourceView` editor that bakes modern comforts in-process (no li
   editor, with matching ticks in the ruler for quick scanning.
 
 **Small helpers**
-- `thor-open 'file.cs:line:col'` opens a file at an exact position —
-  handy for terminal links (`thor-open` understands `file:line` and `file(line)`).
+- `thor 'file.cs:line:col'` opens a file at an exact position —
+  handy for terminal links (`thor` understands `file:line` and `file(line)`).
 - A dark and a light color scheme are included; pick any installed
   GtkSourceView scheme with `Theme: …` in the command palette.
 
@@ -90,25 +89,29 @@ sudo dnf install python3-gobject gtk3 gtksourceview4 vte291
 sudo pacman -S python-gobject python-cairo gtk3 gtksourceview4 vte3
 ```
 
-Then, from a checkout, either of:
+Then, from a checkout:
 
 ```bash
-./install.sh              # launchers, desktop entry and icons for your user
-pip install -e .          # `thor`, `thor-code`, `thor-open`; the Python must see the system's PyGObject
+./install.sh              # install, or update, a copy for your user; no root needed
+./install.sh --dev        # or run straight from the checkout, to work on Thor itself
+./install.sh --uninstall  # remove it; settings and unsaved edits stay
 ```
 
-or run it in place with `./thor-cli`. `thor --doctor` (or `python3 doctor.py`)
-reports anything missing.
+The installed copy doesn't depend on the checkout. It uses the system's
+`/usr/bin/python3`, because GTK's Python bindings belong to that one, not to a
+Python from pyenv or a virtual environment. `./thor-cli` runs the checkout
+without installing, and `thor --doctor` reports anything missing.
 
 For C#, install the .NET SDK and
-`dotnet tool install --global roslyn-language-server`.
+`dotnet tool install --global --prerelease roslyn-language-server`.
 
 Launch:
 
 ```bash
-thor [folder|file ...]           # like `thor .`
-thor-code [folder]               # `code .` equivalent (own process per window)
-thor-open 'file.cs:line:col'     # open at location
+thor                             # the current folder
+thor src/app.py:12:5             # a file, at a line and column
+thor --new-window .              # a second window on an open folder
+thor --wait notes.txt            # return when closed: git config core.editor 'thor --wait'
 THOR_DEBUG=1 thor                # verbose [thor:*] traces + marker log
 ```
 
@@ -120,7 +123,8 @@ THOR_DEBUG=1 thor                # verbose [thor:*] traces + marker log
 - **Settings**: `~/.config/thor/settings.toml`; window state in `state.toml` next to it
 - **Sessions and unsaved edits**: `~/.local/state/thor/sessions/`
 - **Logs**: `~/.local/state/thor/logs/`
-- **Launchers**: `~/.local/bin/` (`$XDG_BIN_HOME`)
+- **Command**: `~/.local/bin/thor` (`$XDG_BIN_HOME`); `thor-code` and `thor-open` are older names for it
+- **Installed copy**: `~/.local/share/thor/app/`
 
 ## Settings
 
@@ -181,8 +185,8 @@ The usual culprits:
 
 1. **One editor per process, one window per folder.** Every window is its own
    process (`NON_UNIQUE` application, one window each). A second
-   `thor-code <path>` for an already-open folder focuses the live window
-   via the per-root IPC socket (no duplicate); `thor-open file:line` inside
+   `thor <path>` for an already-open folder focuses the live window
+   via the per-root IPC socket (no duplicate); `thor file:line` inside
    a live root forwards into it. `thor --new-window <folder>` forces a
    duplicate. `Ctrl+Q` and the window-manager close run the same per-window
    exit path, so one quit can never take down a sibling window. Global

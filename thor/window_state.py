@@ -199,12 +199,16 @@ class WindowStateMixin:
         return GLib.SOURCE_REMOVE
 
     def save_session_now(self) -> bool:
-        """Persist open tabs and unsaved text for this project.
+        """Persist open tabs and unsaved text.
 
         True when every unsaved document is safely backed up.
         """
-        root = session.get_window_root(self)
-        if not root or session.save_for_root(root, self) is None:
+        root = session.session_root(self)
+        if session.is_loose(root) and self._close_confirmed:
+            # The user has decided about every edit; only crashes come back.
+            session.discard(root)
+            return False
+        if session.save_for_root(root, self) is None:
             return False
         return session.all_backed_up(root, self)
 

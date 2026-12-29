@@ -750,8 +750,9 @@ def workspace_edit_to_ops(workspace_edit: dict, current_text_by_uri: dict) -> Di
         return out
     changes = workspace_edit.get("changes") or {}
     for uri, edits in changes.items():
-        text = current_text_by_uri.get(uri, "")
-        out[uri] = text_edits_to_ops(edits, text)
+        if uri not in current_text_by_uri:
+            continue  # offsets into unknown text would corrupt the file
+        out[uri] = text_edits_to_ops(edits, current_text_by_uri[uri])
     for doc_change in workspace_edit.get("documentChanges") or []:
         if not isinstance(doc_change, dict):
             continue
@@ -760,11 +761,29 @@ def workspace_edit_to_ops(workspace_edit: dict, current_text_by_uri: dict) -> Di
             continue
         doc = doc_change.get("textDocument", {})
         uri = doc.get("uri", "")
-        if not uri:
+        if uri not in current_text_by_uri:
             continue
-        text = current_text_by_uri.get(uri, "")
-        out[uri] = text_edits_to_ops(doc_change.get("edits", []), text)
+        # One file may be listed several times, all against the same text.
+        ops = out.setdefault(uri, [])
+        ops += text_edits_to_ops(doc_change.get("edits", []), current_text_by_uri[uri])
+        ops.sort(key=lambda op: (op.start, op.end), reverse=True)
     return out
+
+
+def workspace_edit_targets(workspace_edit: dict) -> tuple:
+    """``(created, edited, unsupported)``: uris in order, and operation kinds."""
+    created: List[str] = []
+    edited: List[str] = list(workspace_edit.get("changes") or {})
+    unsupported: List[str] = []
+    for change in workspace_edit.get("documentChanges") or []:
+        kind = change.get("kind")
+        if kind == "create":
+            created.append(change["uri"])
+        elif kind:
+            unsupported.append(kind)
+        else:
+            edited.append(change["textDocument"]["uri"])
+    return created, list(dict.fromkeys(edited)), unsupported
 
 
 @dataclass

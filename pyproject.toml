@@ -26,7 +26,10 @@ Repository = "https://github.com/pejorativefox/thor"
 Issues = "https://github.com/pejorativefox/thor/issues"
 
 [project.scripts]
-thor = "thor.app:main"
+thor = "thor.cli:main"
+# Older names for the same command.
+thor-code = "thor.cli:main"
+thor-open = "thor.cli:main"
 
 [project.optional-dependencies]
 test = ["pytest", "pytest-xvfb"]
@@ -44,10 +47,6 @@ xfail_strict = false
 [build-system]
 requires = ["setuptools>=64"]
 build-backend = "setuptools.build_meta"
-
-[tool.setuptools]
-# Standalone launchers: they start or focus a `thor` process.
-script-files = ["thor-code", "thor-open"]
 
 [tool.setuptools.packages.find]
 include = ["thor", "thor.*"]

@@ -73,8 +73,8 @@ class NavigationMixin:
                     return False
             try:
                 view = self.window.get_active_view()
-                if view is not None:
-                    view.scroll_to_cursor()
+                if view is not None and view.get_buffer() is doc:
+                    view.scroll_to_mark(doc.get_insert(), 0.1, False, 0, 0)
                     view.grab_focus()
             except Exception:
                 pass
@@ -147,32 +147,9 @@ class NavigationMixin:
         if not self._roslyn_ready() or self.tracker is None:
             return
         self._flush_completion_doc(path)
-        try:
-            seq = self.tracker.last_hover_seq()
-        except Exception:
-            seq = None
+        tracker, seq = self.tracker, self.tracker.last_hover_seq()
         self.roslyn.request(
             "textDocument/hover",
             intel.position_params(path, line, char),
-            lambda message: self._on_hover_response(message, seq),
+            lambda message: tracker.show_hover_text(intel.parse_hover(message), seq),
         )
-
-    def _on_hover_response(self, message: dict, seq) -> None:
-        tracker = self.tracker
-        if tracker is None:
-            return
-        try:
-            text = intel.parse_hover(message)
-        except Exception as e:
-            logger.debug(f"hover parse failed: {e!r}")
-            return
-        try:
-            tracker.show_hover_text(text, seq)
-        except TypeError:
-            # Older/test doubles with show_hover_text(text): retry unpaired.
-            try:
-                tracker.show_hover_text(text)
-            except Exception as e:
-                logger.debug(f"hover deliver failed: {e!r}")
-        except Exception as e:
-            logger.debug(f"hover deliver failed: {e!r}")

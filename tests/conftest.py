@@ -54,18 +54,6 @@ def _restore_test_home():
     shutil.rmtree(_SANDBOX, ignore_errors=True)
 
 
-def load_script(filename):
-    """Import an extension-less launcher script from the repo root."""
-    import importlib.machinery
-    import importlib.util
-
-    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), filename)
-    loader = importlib.machinery.SourceFileLoader(filename.replace("-", "_"), path)
-    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-    loader.exec_module(module)
-    return module
-
-
 def touch(path, content="x"):
     """Create ``path`` (plus parents) with ``content``; return ``path``."""
     parent = os.path.dirname(path)

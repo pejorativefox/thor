@@ -1,94 +1,172 @@
 #!/usr/bin/env bash
-# Install Thor's desktop entry, icons and launchers for the current user.
-# Colour schemes and language specs ship inside the package.
+# Install Thor for the current user. Needs no root and no network.
+#
+#   ./install.sh              install or update a copy of this checkout
+#   ./install.sh --dev        run straight from this checkout instead
+#   ./install.sh --uninstall  remove Thor; settings and unsaved edits stay
 set -euo pipefail
 
-SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SRC="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+PYTHON=/usr/bin/python3
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
-STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
-BIN_DIR="${XDG_BIN_HOME:-${THOR_BIN_DIR:-$HOME/.local/bin}}"
-DESKTOP_DIR="$DATA_HOME/applications"
-ICON_SCALABLE_DIR="$DATA_HOME/icons/hicolor/scalable/apps"
-ICON_256_DIR="$DATA_HOME/icons/hicolor/256x256/apps"
-LOG_DIR="$STATE_HOME/thor/logs"
+BIN="${XDG_BIN_HOME:-$HOME/.local/bin}"
+APPS="$DATA_HOME/thor/app"
+DESKTOP="$DATA_HOME/applications/dev.thor.Editor.desktop"
+ICONS="$DATA_HOME/icons/hicolor"
+COMMANDS=(thor thor-code thor-open)   # the last two are older names for thor
 
-# 1. Desktop entry
-mkdir -p "$DESKTOP_DIR"
-if [ -f "$SRC_DIR/thor/data/dev.thor.Editor.desktop" ]; then
-    cp "$SRC_DIR/thor/data/dev.thor.Editor.desktop" "$DESKTOP_DIR/"
-fi
+say() { printf '%s\n' "$*"; }
+die() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
 
-# 2. Icons
-mkdir -p "$ICON_SCALABLE_DIR" "$ICON_256_DIR"
-if [ -f "$SRC_DIR/thor/data/icons/dev.thor.Editor.svg" ]; then
-    cp "$SRC_DIR/thor/data/icons/dev.thor.Editor.svg" "$ICON_SCALABLE_DIR/"
-fi
-if [ -f "$SRC_DIR/thor/data/icons/dev.thor.Editor.png" ]; then
-    cp "$SRC_DIR/thor/data/icons/dev.thor.Editor.png" "$ICON_256_DIR/"
-fi
-
-# 3. Launchers
-mkdir -p "$BIN_DIR"
-for bin in thor-open thor-code thor-cli; do
-    if [ -f "$SRC_DIR/$bin" ]; then
-        cp "$SRC_DIR/$bin" "$BIN_DIR/"
-        # Bake the checkout path into the installed copy so `import thor`
-        # works without a pip install (some systems ship python without
-        # pip). Repo files carry `_THOR_BAKED_SRC = ""`; the bootstrap in
-        # each launcher also honors $THOR_SRC_DIR and ~/repos/thor.
-        python3 - "$BIN_DIR/$bin" "$SRC_DIR" <<'EOF'
-import sys
-path, src = sys.argv[1], sys.argv[2]
-with open(path) as f:
-    text = f.read()
-needle = '_THOR_BAKED_SRC = ""'
-if needle in text:
-    text = text.replace(needle, '_THOR_BAKED_SRC = "' + src + '"', 1)
-    with open(path, "w") as f:
-        f.write(text)
-EOF
-        chmod +x "$BIN_DIR/$bin"
-        echo "Installed $bin to $BIN_DIR"
+# True if $1 was put there by this or an earlier Thor installer. Other
+# programs are called "thor" too, such as Ruby's.
+is_ours() {
+    if [ -L "$1" ]; then
+        case "$(readlink "$1")" in "$APPS"/*|*/thor-cli) return 0 ;; esac
+        return 1
     fi
-done
-# Smoke test: the installed launcher must find the thor package from
-# outside the checkout (this is what failed silently before).
-if (cd /tmp && python3 "$BIN_DIR/thor-cli" --help >/dev/null 2>&1); then
-    echo "Smoke test ok: thor-cli --help works outside the checkout"
-else
-    echo "WARNING: thor-cli --help failed outside the checkout;" \
-        "set THOR_SRC_DIR=$SRC_DIR or re-run ./install.sh" >&2
-fi
-# `thor` itself comes from `pip install -e .` (console_script thor.app:main).
-# Provide a PATH shim when it is missing so desktop Exec=thor and
-# _spawn_argv fallback keep working without pip install.
-if ! command -v thor >/dev/null 2>&1 && [ -f "$BIN_DIR/thor-cli" ]; then
-    printf '#!/usr/bin/env bash\nexec python3 "%s" "$@"\n' "$BIN_DIR/thor-cli" > "$BIN_DIR/thor"
-    chmod +x "$BIN_DIR/thor"
-    echo "Installed thor shim to $BIN_DIR (thor-cli wrapper)"
-fi
+    [ -f "$1" ] && grep -qE '_THOR_BAKED_SRC|/thor-cli"' "$1"
+}
 
-# 4. State / Logs directory
-mkdir -p "$LOG_DIR"
+remove_commands() {
+    local name
+    for name in "${COMMANDS[@]}" thor-cli; do
+        if is_ours "$BIN/$name"; then rm -f "$BIN/$name"; fi
+    done
+}
 
-# 5. Update caches if tools available
-if command -v update-desktop-database >/dev/null 2>&1; then
-    update-desktop-database "$DESKTOP_DIR" 2>/dev/null || true
-fi
-if command -v gtk-update-icon-cache >/dev/null 2>&1; then
-    gtk-update-icon-cache -q -t "$DATA_HOME/icons/hicolor" 2>/dev/null || true
-fi
+# Earlier versions copied these out of the package, where they would hide
+# newer ones. Files that were changed are the user's own and stay.
+remove_old_assets() {
+    local pair old
+    for pair in styles/atom-one-dark.xml:thor/styles \
+                styles/atom-one-dark.xml:gtksourceview-4/styles \
+                lang/csharp.lang:gtksourceview-4/language-specs; do
+        old="$DATA_HOME/${pair#*:}/$(basename "${pair%%:*}")"
+        if cmp -s "$SRC/thor/data/${pair%%:*}" "$old"; then rm -f "$old"; fi
+    done
+}
 
-echo "Installed desktop entry to $DESKTOP_DIR/dev.thor.Editor.desktop"
-echo "Installed icons to $DATA_HOME/icons/hicolor/"
-echo "Installed launchers to $BIN_DIR:"
-echo "  thor-open 'file.cs[:line[:col]]'"
-echo "  thor-code [folder]"
-echo "Thor state and logs directory: $LOG_DIR"
-echo "For Thor: install the editor (pip install -e . or use thor-cli) then run:"
-echo "  THOR_DEBUG=1 thor   # or: THOR_DEBUG=1 python -m thor"
-echo "  thor-code [folder]  # open folder like code ."
-echo "  thor-open 'file.cs:line'  # open at location"
+refresh_menus() {
+    if command -v update-desktop-database >/dev/null; then
+        update-desktop-database -q "$(dirname "$DESKTOP")" 2>/dev/null || true
+    fi
+    if command -v gtk-update-icon-cache >/dev/null; then
+        gtk-update-icon-cache -q -t "$ICONS" 2>/dev/null || true
+    fi
+}
 
-# 6. Tell the user about missing system packages now, not at first launch.
-python3 "$SRC_DIR/doctor.py" || true
+uninstall() {
+    remove_commands
+    remove_old_assets
+    rm -rf "$APPS"
+    rm -f "$DESKTOP" "$ICONS/scalable/apps/dev.thor.Editor.svg" \
+        "$ICONS/256x256/apps/dev.thor.Editor.png"
+    refresh_menus
+    say "Thor is removed. Kept:"
+    say "  settings                  ${XDG_CONFIG_HOME:-$HOME/.config}/thor"
+    say "  sessions, unsaved edits   ${XDG_STATE_HOME:-$HOME/.local/state}/thor"
+}
+
+check_system() {
+    [ -x "$PYTHON" ] || die "$PYTHON is missing; install Python 3.10 or newer"
+    "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 10))' ||
+        die "Thor needs Python 3.10 or newer; $PYTHON is older"
+    (cd "$SRC" && "$PYTHON" - <<'EOF'
+import sys
+
+from thor import doctor
+
+if any(required for _label, required in doctor.missing_libraries()):
+    print(doctor.missing_message().replace("thor: missing", "Thor needs"), file=sys.stderr)
+    print("Install that, then run ./install.sh again. Nothing was changed.", file=sys.stderr)
+    sys.exit(1)
+EOF
+    ) || exit 1
+    local name
+    for name in "${COMMANDS[@]}"; do
+        if [ -e "$BIN/$name" ] || [ -L "$BIN/$name" ]; then
+            is_ours "$BIN/$name" ||
+                die "$BIN/$name belongs to another program; move it away first. Nothing was changed."
+        fi
+    done
+}
+
+# Put a copy in its own folder; open windows keep using the one they started from.
+install_copy() {
+    mkdir -p "$APPS"
+    local target previous old
+    previous="$(readlink "$APPS/current" 2>/dev/null || true)"
+    target="$(mktemp -d "$APPS/$(date +%Y%m%d-%H%M%S)-XXXX")"
+    chmod 755 "$target"
+    tar -C "$SRC" --exclude=__pycache__ -cf - thor thor-cli LICENSE | tar -C "$target" -xf -
+    git -C "$SRC" describe --always --dirty 2>/dev/null >"$target/BUILD" || rm -f "$target/BUILD"
+    "$PYTHON" -m compileall -q "$target/thor"
+    "$target/thor-cli" --version >/dev/null || { rm -rf "$target"; die "the new copy does not start"; }
+    ln -sfn "$(basename "$target")" "$APPS/current"
+    for old in "$APPS"/*/; do
+        old="$(basename "$old")"
+        case "$old" in current|"$(basename "$target")"|"$previous") ;; *) rm -rf "${APPS:?}/$old" ;; esac
+    done
+}
+
+install_menu_entry() {
+    mkdir -p "$(dirname "$DESKTOP")" "$ICONS/scalable/apps" "$ICONS/256x256/apps"
+    # Desktop sessions often start without ~/.local/bin on their PATH.
+    "$PYTHON" - "$SRC/thor/data/dev.thor.Editor.desktop" "$DESKTOP" "$BIN/thor" <<'EOF'
+import re
+import sys
+
+source, target, command = sys.argv[1:]
+if re.search(r"[^\w@/.+-]", command):
+    command = '"' + re.sub(r'(["`$\\])', r"\\\1", command).replace("%", "%%") + '"'
+with open(source, encoding="utf-8") as f:
+    text = re.sub(r"(?m)^Exec=thor\b", lambda _match: f"Exec={command}", f.read())
+with open(target, "w", encoding="utf-8") as f:
+    f.write(text)
+EOF
+    cp "$SRC/thor/data/icons/dev.thor.Editor.svg" "$ICONS/scalable/apps/"
+    cp "$SRC/thor/data/icons/dev.thor.Editor.png" "$ICONS/256x256/apps/"
+    refresh_menus
+}
+
+install() {
+    check_system
+    local launcher name
+    if [ "$1" = dev ]; then
+        launcher="$SRC/thor-cli"
+        rm -rf "$APPS"
+    else
+        install_copy
+        launcher="$APPS/current/thor-cli"
+    fi
+    mkdir -p "$BIN"
+    remove_commands
+    remove_old_assets
+    for name in "${COMMANDS[@]}"; do ln -s "$launcher" "$BIN/$name"; done
+    install_menu_entry
+
+    if [ "$1" = dev ]; then
+        say "$("$BIN/thor" --version) now runs from $SRC; edits apply to the next window."
+    else
+        say "Installed $("$BIN/thor" --version). Run ./install.sh again to update."
+    fi
+    say "Try:  thor .      Check:  thor --doctor"
+    hash -r
+    if [ "$(command -v thor || true)" != "$BIN/thor" ]; then
+        say
+        case ":$PATH:" in
+            *":$BIN:"*) say "Note: $(command -v thor) comes first on your PATH and will run instead." ;;
+            *) say "Note: $BIN is not on your PATH. Add this to your shell's startup file:"
+               say "  export PATH=\"$BIN:\$PATH\"" ;;
+        esac
+    fi
+}
+
+case "${1:-}" in
+    "") install copy ;;
+    --dev) install dev ;;
+    --uninstall) uninstall ;;
+    -h|--help) sed -n '2,6s/^# \{0,1\}//p' "${BASH_SOURCE[0]}" ;;
+    *) die "unknown option $1 (see --help)" ;;
+esac
