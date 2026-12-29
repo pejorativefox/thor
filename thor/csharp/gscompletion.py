@@ -459,6 +459,10 @@ class _RoslynCompletionProviderBase:
         logger.debug(f"completion request: {path}:{line}:{char} triggerKind={kind} "
               f"triggerChar={trigger_char!r} prefix={prefix!r} retrigger={is_retrigger}")
 
+        cancelled: list = []
+        if hasattr(context, "connect"):  # a plain stand-in when headless
+            context.connect("cancelled", lambda *_: cancelled.append(True))
+
         def _cb(message: dict) -> None:
             try:
                 items = intel.parse_completion(message or {}, text, offset)
@@ -496,6 +500,8 @@ class _RoslynCompletionProviderBase:
                 self._legacy_items = list(items)
                 self._legacy_key = (path, line)
                 self._legacy_time = time.monotonic()
+            if cancelled:  # the popup closed meanwhile; the cache is still useful
+                return
             # Complete the still-open context, unless the cursor has since
             # moved to another line (then the framework already populated
             # anew and this delivery would be stale).
