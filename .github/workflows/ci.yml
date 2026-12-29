@@ -23,7 +23,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            python3-gi python3-venv gir1.2-gtk-3.0 gir1.2-gtksource-4 gir1.2-vte-2.91 \
+            python3-gi python3-gi-cairo python3-venv gir1.2-gtk-3.0 gir1.2-gtksource-4 gir1.2-vte-2.91 \
             adwaita-icon-theme git xvfb
       - name: Install Thor
         run: |

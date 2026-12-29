@@ -33,3 +33,13 @@ def test_launch_without_gtksource_names_the_package(monkeypatch, capsys):
     monkeypatch.setattr(doctor, "missing_libraries", lambda: [("GtkSourceView 4", True)])
     assert app.main(["thor"]) == 1
     assert "missing GtkSourceView 4" in capsys.readouterr().err
+
+
+def test_missing_cairo_bindings_are_reported(monkeypatch):
+    gi = pytest.importorskip("gi")
+
+    def missing(_name):
+        raise ImportError
+
+    monkeypatch.setattr(gi, "require_foreign", missing)
+    assert (doctor._CAIRO, False) in doctor.missing_libraries()

@@ -16,11 +16,12 @@ TYPELIBS = (
     ("GtkSource", "4", "GtkSourceView 4", True),
     ("Vte", "2.91", "VTE (built-in terminal)", False),
 )
+_CAIRO = "Cairo bindings (gutter markers and word ticks)"
 
 _INSTALL = {
-    "debian": "sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-gtksource-4 gir1.2-vte-2.91",
+    "debian": "sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gtksource-4 gir1.2-vte-2.91",
     "fedora": "sudo dnf install python3-gobject gtk3 gtksourceview4 vte291",
-    "arch": "sudo pacman -S python-gobject gtk3 gtksourceview4 vte3",
+    "arch": "sudo pacman -S python-gobject python-cairo gtk3 gtksourceview4 vte3",
 }
 _GENERIC = "install PyGObject, GTK 3, GtkSourceView 4 and VTE 2.91 (with introspection data)"
 
@@ -57,6 +58,10 @@ def missing_libraries() -> list[tuple[str, bool]]:
             importlib.import_module(f"gi.repository.{name}")
         except (ImportError, ValueError):
             missing.append((label, required))
+    try:
+        gi.require_foreign("cairo")
+    except ImportError:
+        missing.append((_CAIRO, False))
     return missing
 
 
@@ -85,6 +90,7 @@ def main() -> int:
     else:
         for _name, _version, label, required in TYPELIBS:
             check(label, label not in missing, install_hint(), required)
+        check(_CAIRO, _CAIRO not in missing, install_hint())
     check("display", bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")),
           "neither DISPLAY nor WAYLAND_DISPLAY is set; Thor needs a graphical session")
     for relative in ("styles/atom-one-dark.xml", "lang/csharp.lang", "dev.thor.Editor.desktop"):

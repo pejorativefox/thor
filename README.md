@@ -83,11 +83,11 @@ GTK comes from your distribution:
 
 ```bash
 # Debian / Ubuntu
-sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-gtksource-4 gir1.2-vte-2.91
+sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gtksource-4 gir1.2-vte-2.91
 # Fedora
 sudo dnf install python3-gobject gtk3 gtksourceview4 vte291
 # Arch
-sudo pacman -S python-gobject gtk3 gtksourceview4 vte3
+sudo pacman -S python-gobject python-cairo gtk3 gtksourceview4 vte3
 ```
 
 Then, from a checkout, either of:
