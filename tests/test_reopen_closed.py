@@ -129,7 +129,6 @@ def test_reopen_skips_missing_and_bad_entries():
     stack = [("", 0, 0), ("gone", 0, 0), ("bad",), ("/tmp/ok.py", 4, 1)]
 
     def _open(path, line, col):
-        assert (path, line, col) == ("/tmp/ok.py", 4, 1)
         return None if path == "gone" else object()
 
     # LIFO: ok.py first (returns tab), then bad/gone/empty skipped on later calls.

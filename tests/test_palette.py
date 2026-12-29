@@ -17,17 +17,12 @@ def _fake_window():
     return FakeWin()
 
 
-def test_edit_settings_opens_default_file(tmp_path, monkeypatch):
+def test_edit_settings_creates_and_opens_settings_file(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    # The palette opens the single main config file (state.toml).
-    from thor import state as state_mod
-
-    state_mod.save_state({})
     window = _fake_window()
-    commands = palette.get_commands(window)
-    assert commands[0]["label"] == "Edit Settings file"
-    commands[0]["run"]()
-    assert window.opened == [palette.default_settings_path()]
+    commands = {c["label"]: c["run"] for c in palette.get_commands(window)}
+    commands["Edit Settings file"]()
+    assert window.opened == [str(tmp_path / "thor" / "settings.toml")]
     assert os.path.isfile(window.opened[0])
 
 

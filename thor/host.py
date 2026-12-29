@@ -35,10 +35,14 @@ from . import occurrences as _occurrences_mod
 from . import palette as _palette_mod
 from . import panel_hider as _panel_hider_mod
 from . import project as _project_mod
+from . import search as _search_mod
+from . import statusbar as _statusbar_mod
 from . import terminal as _terminal_mod
 
 _project_attach = _project_mod.attach
 _terminal_attach = _terminal_mod.attach
+_search_attach = _search_mod.attach
+_statusbar_attach = _statusbar_mod.attach
 _csharp_attach = _csharp_mod.attach
 _fuzzy_attach = _fuzzy_mod.attach
 _palette_attach = _palette_mod.attach
@@ -66,6 +70,8 @@ def attach_builtin_features(window, initial_folder: str | None = None) -> None:
         ("project", _project_attach, {"initial_folder": initial_folder}),
         ("terminal", _terminal_attach, {}),
         ("csharp", _csharp_attach, {"initial_folder": initial_folder}),
+        ("search", _search_attach, {}),
+        ("statusbar", _statusbar_attach, {}),
         ("fuzzy", _fuzzy_attach, {}),
         ("palette", _palette_attach, {}),
         ("find", _find_attach, {}),
@@ -95,6 +101,8 @@ def detach_builtin_features(window) -> None:
         ("project", _project_mod),
         ("terminal", _terminal_mod),
         ("csharp", _csharp_mod),
+        ("search", _search_mod),
+        ("statusbar", _statusbar_mod),
         ("fuzzy", _fuzzy_mod),
         ("palette", _palette_mod),
         ("find", _find_mod),

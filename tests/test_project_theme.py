@@ -1,7 +1,6 @@
 """project-mode tree background CSS (headless)."""
 
 import os
-import sys
 
 import pytest
 
@@ -52,6 +51,15 @@ def _pump(Gtk, seconds):
         while Gtk.events_pending():
             Gtk.main_iteration()
         time.sleep(0.05)
+
+
+def _pump_until(Gtk, condition, timeout=8.0):
+    import time
+
+    deadline = time.monotonic() + timeout
+    while not condition() and time.monotonic() < deadline:
+        _pump(Gtk, 0.05)
+    assert condition(), "timed out"
 
 
 def _row_col(browser, label, col):
@@ -124,8 +132,12 @@ def test_rebuild_keeps_colors_when_status_unchanged():
     win.add(browser)
     win.show_all()
     try:
+        applied = []
+        apply = browser._apply_git_statuses
+        browser._apply_git_statuses = lambda *a: applied.append(1) or apply(*a)
         browser.set_root(tmp)
-        _pump(Gtk, 8)
+        _pump_until(Gtk, lambda: _row_fg_set(browser, "a.txt"))
+        _pump(Gtk, 1)  # let startup refreshes settle
         assert _row_fg(browser, "a.txt") == projectmode._gitstatus.COLOR_MODIFIED
         assert _row_fg_set(browser, "a.txt") is True
         assert _row_fg(browser, "b.txt") is None
@@ -135,7 +147,9 @@ def test_rebuild_keeps_colors_when_status_unchanged():
         assert _row_fg_set(browser, os.path.basename(tmp) + "/") is True
         with open(target, "w") as f:
             f.write("one\ntwo\nthree\n")  # external edit, still M
-        _pump(Gtk, 8)
+        applied.clear()
+        _pump_until(Gtk, lambda: applied)
+        _pump(Gtk, 1)  # and the tree rebuild that goes with it
         assert _row_fg(browser, "a.txt") == projectmode._gitstatus.COLOR_MODIFIED
         assert _row_fg_set(browser, "a.txt") is True
         assert _row_fg(browser, "b.txt") is None

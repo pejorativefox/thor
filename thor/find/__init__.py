@@ -5,7 +5,8 @@ Headless logic lives in ``thor.find.search``; this module owns the GTK
 bar, highlights, and key handling.  Attach is soft-only: if GTK or
 GtkSource are unavailable the window is untouched.
 
-Bar: entry + 1/12 label + Prev / Next + Aa (case) + Close + Esc.
+Bar: entry + 1/12 label + Prev / Next + Aa (case) + Close + Esc, with a
+second row for replacing (Ctrl+H).
 Highlights: TAG_MATCH for all hits, TAG_CURRENT for the current hit.
 Search is plain substring (case-insensitive by default).
 """
@@ -35,7 +36,8 @@ except Exception:  # headless
     Gtk = Gdk = GLib = GtkSource = None  # type: ignore
     _GTKSOURCE_AVAILABLE = False
 
-from .search import current_index, find_all, next_index, prev_index
+from .search import current_index, find_all, next_index, prev_index, replacements
+from .. import theme
 from ..keys import decode_key_event
 
 TAG_MATCH = "thor-find-match"
@@ -44,11 +46,8 @@ TAG_CURRENT = "thor-find-current"
 #: document snapshot + regex + up to 1000 tag operations (measured ~27 ms on
 #: a 450k-char buffer), so a typing burst must coalesce into one scan.
 _BUFFER_CHANGE_DEBOUNCE_MS = 150
-# Atom One Dark friendly, visible on #282C34 base
-MATCH_BG = "#5a4a1a"  # dark amber
-CURRENT_BG = "#9a7b0a"  # brighter amber for current
-MATCH_FG = None
-CURRENT_FG = "#ffffff"
+#: Larger documents are not searched as you type.
+MAX_SEARCH_CHARS = 500_000
 
 
 def _get_active_doc_view(window):
@@ -102,8 +101,6 @@ def _word_at_cursor(doc):
             # try offset 0 fallback
             pass
         # find word boundaries around off
-        import re
-
         # If cursor is on word char, expand; else return None
         if off < len(text) and (text[off].isalnum() or text[off] == "_"):
             pass
@@ -127,39 +124,21 @@ def _word_at_cursor(doc):
 
 
 def _ensure_tags(doc) -> None:
-    try:
-        table = doc.get_tag_table()  # type: ignore[attr-defined]
-        if table.lookup(TAG_MATCH) is None:
-            try:
-                doc.create_tag(TAG_MATCH, background=MATCH_BG)  # type: ignore[attr-defined]
-            except Exception:
-                # fallback: create_tag with props may need Gtk.TextTag
-                tag = Gtk.TextTag.new(TAG_MATCH)  # type: ignore[union-attr]
-                try:
-                    tag.set_property("background", MATCH_BG)
-                except Exception:
-                    pass
-                table.add(tag)
-        if table.lookup(TAG_CURRENT) is None:
-            try:
-                props = {"background": CURRENT_BG}
-                if CURRENT_FG:
-                    props["foreground"] = CURRENT_FG
-                doc.create_tag(TAG_CURRENT, **props)  # type: ignore[attr-defined]
-            except Exception:
-                tag = Gtk.TextTag.new(TAG_CURRENT)  # type: ignore[union-attr]
-                try:
-                    tag.set_property("background", CURRENT_BG)
-                    if CURRENT_FG:
-                        tag.set_property("foreground", CURRENT_FG)
-                except Exception:
-                    pass
-                table.add(tag)
-    except Exception as e:
-        logger.debug(f"ensure_tags failed: {e!r}")
+    colors = theme.colors()
+    table = doc.get_tag_table()
+    for name, properties in (
+        (TAG_MATCH, {"background": colors.match}),
+        (TAG_CURRENT, {"background": colors.match_current,
+                       "foreground": colors.match_current_text}),
+    ):
+        tag = table.lookup(name) or doc.create_tag(name)
+        for key, value in properties.items():  # always: the theme may have changed
+            tag.set_property(key, value)
 
 
 def _clear_tags(doc) -> None:
+    if doc.get_tag_table().lookup(TAG_MATCH) is None:
+        return  # never searched
     try:
         s, e = doc.get_bounds()  # type: ignore[attr-defined]
         doc.remove_tag_by_name(TAG_MATCH, s, e)  # type: ignore[attr-defined]
@@ -203,7 +182,9 @@ class FindBar(Gtk.Box if Gtk is not None else object):  # type: ignore[misc]
     def __init__(self, manager: "FindManager"):
         if Gtk is None:
             return
-        super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        find_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.replace_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.manager = manager
         self.set_border_width(4)
         # subtle background to distinguish from editor
@@ -247,13 +228,33 @@ class FindBar(Gtk.Box if Gtk is not None else object):  # type: ignore[misc]
         self.close_btn.set_relief(Gtk.ReliefStyle.NONE)
         self.close_btn.set_focus_on_click(False)
 
-        self.pack_start(Gtk.Label(label="Find:"), False, False, 0)
-        self.pack_start(self.entry, True, True, 0)
-        self.pack_start(self.count_label, False, False, 0)
-        self.pack_start(self.prev_btn, False, False, 0)
-        self.pack_start(self.next_btn, False, False, 0)
-        self.pack_start(self.case_btn, False, False, 0)
-        self.pack_start(self.close_btn, False, False, 0)
+        for button, name in ((self.prev_btn, "Previous match"), (self.next_btn, "Next match"),
+                             (self.case_btn, "Match case"), (self.close_btn, "Close find bar")):
+            button.get_accessible().set_name(name)
+
+        self.replace_entry = Gtk.Entry(placeholder_text="Replace with", hexpand=True)
+        self.replace_btn = Gtk.Button(label="Replace")
+        self.replace_btn.set_tooltip_text("Replace this match and go to the next (Enter)")
+        self.replace_all_btn = Gtk.Button(label="Replace All")
+        for button in (self.replace_btn, self.replace_all_btn):
+            button.set_relief(Gtk.ReliefStyle.NONE)
+            button.set_focus_on_click(False)
+
+        labels = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
+        for row, text, entry in ((find_row, "Find:", self.entry),
+                                 (self.replace_row, "Replace:", self.replace_entry)):
+            label = Gtk.Label(label=text, xalign=0.0)
+            label.set_mnemonic_widget(entry)
+            labels.add_widget(label)
+            row.pack_start(label, False, False, 0)
+            row.pack_start(entry, True, True, 0)
+        for widget in (self.count_label, self.prev_btn, self.next_btn, self.case_btn,
+                       self.close_btn):
+            find_row.pack_start(widget, False, False, 0)
+        self.replace_row.pack_start(self.replace_btn, False, False, 0)
+        self.replace_row.pack_start(self.replace_all_btn, False, False, 0)
+        self.pack_start(find_row, False, False, 0)
+        self.pack_start(self.replace_row, False, False, 0)
 
         # signals
         self.entry.connect("changed", lambda *_: self.manager._on_query_changed())
@@ -263,9 +264,24 @@ class FindBar(Gtk.Box if Gtk is not None else object):  # type: ignore[misc]
         self.next_btn.connect("clicked", lambda *_: self.manager._go_next())
         self.case_btn.connect("toggled", lambda *_: self.manager._on_query_changed())
         self.close_btn.connect("clicked", lambda *_: self.manager.hide())
+        self.replace_entry.connect("activate", lambda *_: self.manager.replace_current())
+        self.replace_entry.connect("key-press-event", self._on_replace_key)
+        self.replace_btn.connect("clicked", lambda *_: self.manager.replace_current())
+        self.replace_all_btn.connect("clicked", lambda *_: self.manager.replace_all())
 
         self.show_all()
+        self.replace_row.hide()
         self.hide()
+
+    def has_entry_focus(self) -> bool:
+        return self.entry.is_focus() or self.replace_entry.is_focus()
+
+    def _on_replace_key(self, _w, event) -> bool:
+        parts = decode_key_event(event)
+        if parts is not None and parts[0] == "Escape":
+            self.manager.hide()
+            return True
+        return False
 
     def _on_entry_key(self, _w, event) -> bool:
         parts = decode_key_event(event)
@@ -344,6 +360,7 @@ class FindManager:
 
         # tab switch → re-apply for new doc
         try:
+            window.connect("settings-changed", lambda *_: self._retheme())
             self._tab_handler = window.connect("active-tab-changed", lambda *_: self._on_active_tab_changed())
         except Exception:
             pass
@@ -357,9 +374,10 @@ class FindManager:
 
     # -- public ---------------------------------------------------------
 
-    def show(self, initial_query: str | None = None) -> None:
+    def show(self, initial_query: str | None = None, replace: bool = False) -> None:
         if self.bar is None:
             return
+        self.bar.replace_row.set_visible(replace)
         # decide initial query if not given
         if initial_query is None:
             _, doc, _ = _get_active_doc_view(self.window)
@@ -418,6 +436,38 @@ class FindManager:
                 view.grab_focus()
         except Exception:
             pass
+
+    def _retheme(self) -> None:
+        for doc in self.window.get_documents():
+            _ensure_tags(doc)
+
+    def replace_current(self) -> None:
+        """Replace the current match and move to the next one."""
+        self._flush_pending_change()
+        _, doc, view = _get_active_doc_view(self.window)
+        if doc is None or self._current is None or not view.get_editable():
+            return
+        start, end = self._hits[self._current]
+        new = self.bar.replace_entry.get_text()
+        doc.replace_ranges([(start, end, new)])
+        doc.place_cursor(doc.get_iter_at_offset(start + len(new)))
+        self._cancel_pending_change()
+        self._on_query_changed()
+
+    def replace_all(self) -> int:
+        """Replace every match as one undoable step; returns how many."""
+        self._flush_pending_change()
+        _, doc, view = _get_active_doc_view(self.window)
+        if doc is None or not view.get_editable():
+            return 0
+        edits = replacements(_buffer_text(doc), self.bar.entry.get_text(),
+                             self.bar.replace_entry.get_text(), self.bar.case_btn.get_active())
+        if edits:
+            doc.replace_ranges(edits)
+            self._cancel_pending_change()
+            self._on_query_changed(select=False)
+        self.bar.count_label.set_text(f"{len(edits)} replaced")
+        return len(edits)
 
     def is_visible(self) -> bool:
         try:
@@ -523,11 +573,11 @@ class FindManager:
             self._update_label()
             return
         text = _buffer_text(doc)
-        if len(text) > 500_000:
+        if len(text) > MAX_SEARCH_CHARS:
             _clear_tags(doc)
             self._hits = []
             self._current = None
-            self._update_label()
+            self.bar.count_label.set_text("File too large")
             return
         hits = find_all(text, q, case_sensitive=cs)
         self._hits = hits
@@ -584,10 +634,8 @@ class FindManager:
                     pass
             try:
                 view.scroll_to_iter(si, 0.1, False, 0, 0)  # type: ignore[attr-defined]
-                view.grab_focus()  # keep entry focus? actually entry should stay focused for typing
-                # we want entry to keep focus while navigating via buttons/enter, but after Next we keep entry focus
-                # for now keep entry focused
-                if self.bar:
+                # Focus stays in the bar while stepping through matches.
+                if self.bar and not self.bar.replace_entry.is_focus():
                     self.bar.entry.grab_focus()
             except Exception:
                 pass
@@ -654,6 +702,15 @@ class FindManager:
                 self.show()
                 return True
 
+            # Ctrl+H — find and replace, except in the terminal (backspace there)
+            if ctrl and not shift and not alt and lower == "h":
+                from ..terminal import focus_in_panel
+
+                if focus_in_panel(window):
+                    return False
+                self.show(replace=True)
+                return True
+
             # F3 / Ctrl+G for next, Shift+F3 / Shift+Ctrl+G for prev — when bar visible
             is_f3 = lower in ("f3", "kp_f3")
             is_g = ctrl and not alt and lower == "g"
@@ -663,8 +720,7 @@ class FindManager:
                 else:
                     self._go_next()
                 return True
-            # also handle bare F3 when bar visible but hidden? if bar hidden but hits exist, still navigate?
-            # For hidden bar, F3 should still work if we have query history — show bar and go next
+            # With the bar hidden, F3 repeats the last search.
             if (is_f3 or is_g) and not self.is_visible() and self._query:
                 # if we have a previous query, show bar with it and go next
                 self.show(self._query)

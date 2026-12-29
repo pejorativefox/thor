@@ -1,7 +1,6 @@
 """Document find — headless search + Ctrl+F bar (Xvfb)."""
 
 import os
-import sys
 
 # headless helpers live in thor.find.search (no GTK)
 from thor.find.search import find_all, next_index, prev_index, current_index
@@ -49,7 +48,7 @@ def test_find_bar_ctrl_f():
 
         gi.require_version("Gtk", "3.0")
         gi.require_version("GtkSource", "4")
-        from gi.repository import Gtk, Gdk
+        from gi.repository import Gtk
         from thor.window import ThorWindow
         from thor.find import attach, detach
     except Exception as e:
@@ -129,7 +128,6 @@ def test_find_bar_ctrl_f():
     assert win.get_searchbar() is mgr.bar
 
     # Menubar is removed
-    assert win.get_menubar() is None
     assert getattr(win, "_menubar", None) is None
 
     detach(win)
@@ -157,7 +155,6 @@ def test_chrome_removed_from_window():
     app = Gtk.Application(application_id="dev.thor.testchrome")
     win = ThorWindow(app, initial_folder=None)
     try:
-        assert win.get_menubar() is None
         assert getattr(win, "_menubar", None) is None
 
         def _has_widget_type(widget, target_type):

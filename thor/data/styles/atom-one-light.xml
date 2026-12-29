@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Atom One Light for Thor. Palette: https://github.com/atom/atom one-light-syntax. -->
+
+<style-scheme id="atom-one-light" _name="Atom One Light" version="1.0">
+
+  <author>thor-csharp contributors</author>
+  <_description>Atom One Light color scheme</_description>
+
+  <color name="bg"          value="#FAFAFA"/>
+  <color name="fg"          value="#383A42"/>
+  <color name="faint"       value="#9D9D9F"/>
+  <color name="gutter-bg"   value="#F0F0F1"/>
+  <color name="cursor"      value="#526FFF"/>
+  <color name="selection"   value="#DCDFE6"/>
+  <color name="line-hl"     value="#F2F2F2"/>
+  <color name="red"         value="#E45649"/>
+  <color name="green"       value="#50A14F"/>
+  <color name="yellow"      value="#C18401"/>
+  <color name="blue"        value="#4078F2"/>
+  <color name="purple"      value="#A626A4"/>
+  <color name="cyan"        value="#0184BC"/>
+  <color name="orange"      value="#986801"/>
+  <color name="comment"     value="#8E8F96"/>
+  <color name="white"       value="#FFFFFF"/>
+
+  <!-- Editor chrome -->
+  <style name="text"                 foreground="fg"     background="bg"/>
+  <style name="selection"            background="selection"/>
+  <style name="selection-unfocused"  background="selection"/>
+  <style name="cursor"               foreground="cursor"/>
+  <style name="secondary-cursor"     foreground="cursor"/>
+  <style name="current-line"         background="line-hl"/>
+  <style name="line-numbers"         foreground="faint"  background="gutter-bg"/>
+  <style name="line-numbers-border"  foreground="gutter-bg" background="gutter-bg"/>
+  <style name="bracket-match"        foreground="fg"     background="selection" bold="true"/>
+  <style name="bracket-mismatch"     foreground="red"    background="selection" bold="true"/>
+  <style name="right-margin"         foreground="faint"/>
+  <style name="draw-spaces"          foreground="faint"/>
+  <style name="background-pattern"   background="line-hl"/>
+  <style name="search-match"         foreground="bg"     background="yellow"/>
+
+  <!-- Syntax -->
+  <style name="def:comment"          foreground="comment" italic="true"/>
+  <style name="def:shebang"          foreground="comment" italic="true"/>
+  <style name="def:doc-comment"      foreground="comment" italic="true"/>
+  <style name="def:doc-comment-element" foreground="comment"/>
+  <style name="def:string"           foreground="green"/>
+  <style name="def:character"        foreground="green"/>
+  <style name="def:special-char"     foreground="cyan"/>
+  <style name="def:number"           foreground="orange"/>
+  <style name="def:decimal"          foreground="orange"/>
+  <style name="def:base-n-integer"   foreground="orange"/>
+  <style name="def:floating-point"   foreground="orange"/>
+  <style name="def:complex"          foreground="orange"/>
+  <style name="def:boolean"          foreground="orange"/>
+  <style name="def:constant"         foreground="orange"/>
+  <style name="def:special-constant" foreground="orange"/>
+  <style name="def:keyword"          foreground="purple"/>
+  <style name="def:statement"        foreground="purple"/>
+  <style name="def:preprocessor"     foreground="red"/>
+  <style name="def:type"             foreground="yellow"/>
+  <style name="def:function"         foreground="blue"/>
+  <style name="def:identifier"       foreground="red"/>
+  <style name="def:operator"         foreground="cyan"/>
+  <style name="def:builtin"          foreground="cyan"/>
+  <style name="def:error"            foreground="white" background="red" bold="true"/>
+  <style name="def:warning"          underline="true" foreground="yellow"/>
+  <style name="def:note"             foreground="blue" bold="true"/>
+  <style name="def:underlined"       underline="true"/>
+
+  <!-- Markup / misc -->
+  <style name="def:emphasis"         italic="true"/>
+  <style name="def:strong-emphasis"  bold="true"/>
+  <style name="def:heading"          foreground="red" bold="true"/>
+  <style name="def:heading0"         use-style="def:heading"/>
+  <style name="def:heading1"         use-style="def:heading"/>
+  <style name="def:heading2"         use-style="def:heading"/>
+  <style name="def:heading3"         use-style="def:heading"/>
+  <style name="def:heading4"         use-style="def:heading"/>
+  <style name="def:heading5"         use-style="def:heading"/>
+  <style name="def:heading6"         use-style="def:heading"/>
+  <style name="def:inline-code"      foreground="green"/>
+  <style name="def:preformatted-section" foreground="fg"/>
+  <style name="def:link-text"        underline="true" foreground="blue"/>
+  <style name="def:link-symbol"      foreground="purple"/>
+  <style name="def:link-destination" foreground="green"/>
+  <style name="def:list-marker"      foreground="red"/>
+  <style name="def:net-address"      underline="true" foreground="blue"/>
+  <style name="def:thematic-break"   foreground="faint"/>
+  <style name="def:insertion"        foreground="green"/>
+  <style name="def:deletion"         foreground="red"/>
+  <style name="diff:added-line"      foreground="green"/>
+  <style name="diff:removed-line"    foreground="red"/>
+  <style name="diff:changed-line"    foreground="yellow"/>
+  <style name="diff:diff-file"       foreground="fg" bold="true"/>
+  <style name="diff:location"        foreground="comment" italic="true"/>
+  <style name="diff:special-case"    foreground="purple"/>
+  <style name="latex:command"        foreground="purple"/>
+  <style name="latex:include"        foreground="blue"/>
+
+</style-scheme>

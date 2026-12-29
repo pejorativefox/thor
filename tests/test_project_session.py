@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import tempfile
 import types
@@ -35,7 +34,7 @@ class _Doc:
     def set_modified(self, v):
         self._modified = bool(v)
 
-    def get_insert_mark(self):
+    def get_insert(self):
         return object()
 
     def get_iter_at_mark(self, _mark):
@@ -74,17 +73,15 @@ class _Win:
     def __init__(self, tabs=(), active=0):
         self._tabs = list(tabs)
         self._active = active
-        self._notebook = types.SimpleNamespace(
-            get_current_page=lambda: self._active,
-            set_current_page=lambda i: setattr(self, "_active", i),
-            get_n_pages=lambda: len(self._tabs),
-        )
         self.open_calls = []
 
     def get_active_tab(self):
         if 0 <= self._active < len(self._tabs):
             return self._tabs[self._active]
         return None
+
+    def set_active_tab(self, tab):
+        self._active = self._tabs.index(tab)
 
     def get_documents(self):
         return [t.get_document() for t in self._tabs]
@@ -126,7 +123,7 @@ def test_save_load_roundtrip_paths_cursor_active():
         fa = _touch(os.path.join(root, "a.py"), "a")
         fb = _touch(os.path.join(root, "b.py"), "b")
         win = _Win([_Tab(_Doc(fa, line=3, col=5)), _Tab(_Doc(fb, line=10, col=2))], active=1)
-        # cursor probe uses get_insert_mark/get_iter_at_mark
+        # cursor probe uses get_insert/get_iter_at_mark
         assert session.save_for_root(root, win, base=cache) is not None
         loaded = session.load_for_root(root, base=cache)
         assert loaded is not None

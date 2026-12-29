@@ -13,7 +13,6 @@ loaded, a hint dialog is shown instead of raising.
 
 from __future__ import annotations
 
-import collections
 import logging
 import os
 import threading

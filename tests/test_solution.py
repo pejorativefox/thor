@@ -1,7 +1,6 @@
 """Unit tests for solution discovery/parsing (headless, no GTK)."""
 
 import os
-import sys
 import tempfile
 
 

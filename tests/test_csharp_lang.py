@@ -5,8 +5,7 @@ import re
 import xml.etree.ElementTree as ET
 
 REPO = os.path.join(os.path.dirname(__file__), "..")
-LANG = os.path.join(REPO, "lang", "csharp.lang")
-INSTALL = os.path.join(REPO, "install.sh")
+LANG = os.path.join(REPO, "thor", "data", "lang", "csharp.lang")
 
 
 def _tree():
@@ -51,7 +50,7 @@ def test_method_regex_excludes_statement_keywords():
         assert kw in m.group(0), kw
 
 
-def test_install_ships_lang_specs():
-    text = open(INSTALL, encoding="utf-8").read()
-    assert "gtksourceview-4/language-specs" in text
-    assert "lang/*.lang" in text
+def test_bundled_language_specs_are_on_the_search_path():
+    from thor import xdg
+
+    assert any(os.path.isfile(os.path.join(d, "csharp.lang")) for d in xdg.lang_dirs())

@@ -7,7 +7,6 @@ the feature via GObject signals so this module never touches the network.
 from __future__ import annotations
 
 import logging
-import os
 
 logger = logging.getLogger(__name__)
 

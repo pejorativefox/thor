@@ -36,7 +36,6 @@ try:
 except Exception:  # headless
     Gtk = Gdk = None  # type: ignore[assignment]
 
-from ..keys import decode_key_event
 
 def _get_clipboard_text():
     """Return clipboard text or None. Uses Gtk.Clipboard.get_default."""
@@ -217,6 +216,15 @@ def handle_global_key(window, keyname: str, ctrl: bool, shift: bool, alt: bool) 
     # swallow sibling keys.
     if not (ctrl and not shift and not alt):
         return False
+    if lowered == "l":
+        # Not in the terminal, where Ctrl+L clears the screen.
+        from ..gotoline import prompt_go_to_line
+        from ..terminal import focus_in_panel
+
+        if window is None or focus_in_panel(window):
+            return False
+        prompt_go_to_line(window)
+        return True
     if lowered == "w":
         # Ctrl+W closes the active document tab, but only when the focus
         # is in the editor — never from the terminal (which owns
@@ -231,11 +239,7 @@ def handle_global_key(window, keyname: str, ctrl: bool, shift: bool, alt: bool) 
             return False
         if tab is None:
             return False
-        try:
-            window.close_tab(tab)
-        except Exception as e:
-            logger.debug("close tab failed: %r", e, exc_info=True)
-            return False
+        window.request_close_tab(tab)
         return True
     if lowered in ("page_up", "kp_page_up"):
         logger.debug("key: Ctrl+PageUp previous-tab")

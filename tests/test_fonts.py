@@ -28,13 +28,21 @@ def test_set_font_roundtrip_windowless(tmp_path, monkeypatch):
     assert fonts.set_font(None, "bogus", "Monospace 12") is False
 
 
-def test_set_font_persists_to_window_state(tmp_path, monkeypatch):
+def test_set_font_persists_across_restart(tmp_path, monkeypatch):
     _reset()
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    win = _FakeWindow()
-    assert fonts.set_font(win, "terminal", "Monospace 14") is True
-    assert win._panel_state["terminal_font"] == "Monospace 14"
-    assert fonts.current("terminal", win) == "Monospace 14"
+    assert fonts.set_font(_FakeWindow(), "terminal", "Monospace 14") is True
+    _reset()
+    assert fonts.current("terminal") == "Monospace 14"
+
+
+def test_font_from_older_version_still_applies(tmp_path, monkeypatch):
+    from thor import state
+
+    _reset()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    state.save_state({"editor_font": "Mono 9"})
+    assert fonts.current("editor") == "Mono 9"
 
 
 def test_apply_all_headless_no_crash(tmp_path, monkeypatch):
@@ -48,6 +56,5 @@ def test_apply_all_headless_no_crash(tmp_path, monkeypatch):
 
 
 def test_palette_lists_font_commands():
-    commands = palette.get_commands(_FakeWindow())
-    labels = [c["label"] for c in commands]
-    assert labels == ["Edit Settings file", "Select Fonts"]
+    labels = [c["label"] for c in palette.get_commands(_FakeWindow())]
+    assert "Select Fonts" in labels

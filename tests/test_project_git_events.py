@@ -7,6 +7,7 @@ import types
 import pytest
 
 import thor.project as projectmode
+from thor import util
 
 
 def test_git_noise_ignored():
@@ -64,6 +65,7 @@ def test_git_event_paths_headless():
     assert projectmode.git_event_paths(None, None) == (None, None)
 
 
+@pytest.mark.usefixtures("gtk")
 def test_working_tree_refresh_bypasses_storm_gate():
     import time
 
@@ -103,6 +105,7 @@ def test_working_tree_refresh_bypasses_storm_gate():
         projectmode.GLib = saved_glib
 
 
+@pytest.mark.usefixtures("gtk")
 def test_git_timer_preserves_interval_through_fire():
     if not hasattr(projectmode, "ProjectBrowser"):
         pytest.skip("no Gtk")
@@ -176,20 +179,20 @@ FAKE_SAVING_ERROR = _FakeEnumState(10, "THOR_TAB_STATE_SAVING_ERROR", "state-sav
 def test_tab_state_name_handles_real_gi_enums():
     # Regression: str(STATE_SAVING) == "3" in production, so substring
     # checks on str() never matched and save refresh never fired.
-    assert projectmode.tab_state_name(FAKE_SAVING) == "THOR_TAB_STATE_SAVING"
-    assert projectmode.tab_state_name(FAKE_NORMAL) == "THOR_TAB_STATE_NORMAL"
-    assert projectmode.tab_state_name("THOR_TAB_STATE_SAVING") == "THOR_TAB_STATE_SAVING"
-    assert projectmode.tab_state_name(3) == "THOR_TAB_STATE_SAVING"
-    assert projectmode.tab_state_name(0) == "THOR_TAB_STATE_NORMAL"
+    assert util.tab_state_name(FAKE_SAVING) == "THOR_TAB_STATE_SAVING"
+    assert util.tab_state_name(FAKE_NORMAL) == "THOR_TAB_STATE_NORMAL"
+    assert util.tab_state_name("THOR_TAB_STATE_SAVING") == "THOR_TAB_STATE_SAVING"
+    assert util.tab_state_name(3) == "THOR_TAB_STATE_SAVING"
+    assert util.tab_state_name(0) == "THOR_TAB_STATE_NORMAL"
 
 
 def test_is_save_completed_transitions():
-    assert projectmode.is_save_completed(FAKE_SAVING, FAKE_NORMAL) is True
-    assert projectmode.is_save_completed("THOR_TAB_STATE_SAVING", "THOR_TAB_STATE_NORMAL") is True
-    assert projectmode.is_save_completed(3, 0) is True
-    assert projectmode.is_save_completed(FAKE_NORMAL, FAKE_NORMAL) is False
-    assert projectmode.is_save_completed(FAKE_SAVING_ERROR, FAKE_NORMAL) is False
-    assert projectmode.is_save_completed("", FAKE_NORMAL) is False
+    assert util.is_save_completed(FAKE_SAVING, FAKE_NORMAL) is True
+    assert util.is_save_completed("THOR_TAB_STATE_SAVING", "THOR_TAB_STATE_NORMAL") is True
+    assert util.is_save_completed(3, 0) is True
+    assert util.is_save_completed(FAKE_NORMAL, FAKE_NORMAL) is False
+    assert util.is_save_completed(FAKE_SAVING_ERROR, FAKE_NORMAL) is False
+    assert util.is_save_completed("", FAKE_NORMAL) is False
 
 
 def test_git_event_filter_resolves_subdir_root():

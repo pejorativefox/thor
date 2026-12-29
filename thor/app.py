@@ -791,43 +791,7 @@ if Gtk is not None:
             win = self.get_active_window()
             if ThorWindow is None or not isinstance(win, ThorWindow):
                 return
-            dlg = None
-            try:
-                dlg = Gtk.FileChooserDialog(  # type: ignore[attr-defined]
-                    title="Open File",
-                    transient_for=win,
-                    action=Gtk.FileChooserAction.OPEN,
-                )
-                try:
-                    dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OPEN, Gtk.ResponseType.OK)
-                except Exception:
-                    logger.debug("open file dialog buttons failed", exc_info=True)
-                try:
-                    dlg.set_select_multiple(True)
-                except Exception:
-                    logger.debug("open file dialog multi-select failed", exc_info=True)
-                if dlg.run() == Gtk.ResponseType.OK:
-                    try:
-                        files = dlg.get_filenames() or []
-                    except Exception:
-                        logger.debug("open file dialog filenames failed", exc_info=True)
-                        files = []
-                    for fp in files:
-                        try:
-                            loc = Gio.File.new_for_path(fp)
-                            win.create_tab_from_location(loc, create=True, jump_to=True)
-                        except Exception:
-                            logger.debug("open file %s failed", fp, exc_info=True)
-            except Exception as e:
-                logger.warning("open file dialog failed: %r", e)
-            finally:
-                if dlg is not None:
-                    try:
-                        dlg.destroy()
-                    except Exception:
-                        logger.debug("open file dialog destroy failed", exc_info=True)
-
-        _promp_open_file = _prompt_open_file
+            win.prompt_open_file()
 
         def _show_about(self) -> None:
             win = self.get_active_window()
@@ -839,7 +803,7 @@ if Gtk is not None:
                 dlg.set_program_name("Thor")
                 dlg.set_version(__version__)
                 dlg.set_comments("GtkSourceView editor — features baked in.\nNo Peas. Just Thor.")
-                dlg.set_website("https://github.com/thor-editor/thor")
+                dlg.set_website("https://github.com/pejorativefox/thor")
                 dlg.set_license_type(Gtk.License.MIT_X11)
                 dlg.run()
             except Exception:
@@ -876,15 +840,21 @@ def main(argv: list[str] | None = None) -> int:
         print("Usage: thor [folder|file ...]  — GtkSourceView editor with built-in project browser, terminal, git gutter, C# support.")
         print("       thor-code [folder]      — open folder (code . equivalent)")
         print("       thor-open file:line     — open at location")
+        print("       thor --doctor           — check the installation")
         return 0
     if any(a in ("--version", "-v") for a in argv[1:]):
         from . import __version__
 
         print(f"Thor {__version__}")
         return 0
-    # Require display for real launch
-    if Gtk is None or Gio is None:
-        logger.error("Thor: GTK not available (headless).")
+    if "--doctor" in argv[1:]:
+        from . import doctor
+
+        return doctor.main()
+    if ThorWindow is None:
+        from . import doctor
+
+        print(doctor.missing_message(), file=sys.stderr)
         return 1
     # One process per window, one window per folder: a second process for
     # an already-live root focuses the owner via per-root IPC socket and

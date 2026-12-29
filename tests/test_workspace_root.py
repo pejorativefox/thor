@@ -1,7 +1,6 @@
 """Workspace scoping: never hand Roslyn a root that crawls /proc via symlinks."""
 
 import os
-import sys
 import tempfile
 
 

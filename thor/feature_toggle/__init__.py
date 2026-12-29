@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """Startup behaviour: close the untouched starter document.
 
-Settings live in the ``[features]`` section of the main config file
-(``$XDG_CONFIG_HOME/thor/state.toml``); values from the legacy
+Settings live in the ``[features]`` section of ``settings.toml`` (older
+versions: ``state.toml``); values from the legacy
 plugin-era INI (``~/.config/thor/plugins/feature-toggle/settings.ini``)
 are honored as a one-time fallback until the section exists.
 """
@@ -32,8 +32,11 @@ def _load_settings() -> dict:
     try:
         from .. import state as _state
 
-        section = _state.load_sections().get(SECTION)
-        if isinstance(section, dict):
+        from .. import settings as _settings
+
+        section = {**_state.load_sections().get(SECTION, {}),
+                   **_settings.current().section(SECTION)}
+        if section:
             for key in DEFAULTS:
                 if key in section:
                     data[key] = bool(section[key])

@@ -40,6 +40,7 @@ def _make_window():
     return ThorWindow(app, initial_folder=None)
 
 
+@pytest.mark.usefixtures("gtk")
 def test_handlers_run_in_registration_order():
     win = _make_window()
     try:
@@ -60,6 +61,7 @@ def test_handlers_run_in_registration_order():
         win.destroy()
 
 
+@pytest.mark.usefixtures("gtk")
 def test_first_true_wins():
     win = _make_window()
     try:
@@ -76,6 +78,7 @@ def test_first_true_wins():
         win.destroy()
 
 
+@pytest.mark.usefixtures("gtk")
 def test_fall_through_when_no_handler_claims_key():
     win = _make_window()
     try:
@@ -91,6 +94,7 @@ def test_fall_through_when_no_handler_claims_key():
         win.destroy()
 
 
+@pytest.mark.usefixtures("gtk")
 def test_handler_exception_does_not_break_dispatch():
     win = _make_window()
     try:
@@ -109,6 +113,7 @@ def test_handler_exception_does_not_break_dispatch():
         win.destroy()
 
 
+@pytest.mark.usefixtures("gtk")
 def test_unregister_removes_handler():
     win = _make_window()
     try:
@@ -126,6 +131,7 @@ def test_unregister_removes_handler():
         win.destroy()
 
 
+@pytest.mark.usefixtures("gtk")
 def test_window_shortcuts_take_priority_over_features():
     win = _make_window()
     try:

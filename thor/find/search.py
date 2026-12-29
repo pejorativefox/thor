@@ -7,16 +7,25 @@ VS Code / mousepad Ctrl+F behaviour (not whole-word like occurrences).
 
 from __future__ import annotations
 
-
 import re
-
 from functools import lru_cache
+
+_MAX_HITS = 5000
 
 
 @lru_cache(maxsize=128)
 def _compile_pattern(query: str):
     return re.compile(re.escape(query), re.IGNORECASE)
-_MAX_HITS = 5000
+
+
+def replacements(text: str, query: str, new: str,
+                 case_sensitive: bool = False) -> list[tuple[int, int, str]]:
+    """Edits replacing every hit; unlike ``find_all`` never truncated."""
+    if not query:
+        return []
+    pattern = re.compile(re.escape(query)) if case_sensitive else _compile_pattern(query)
+    return [(m.start(), m.end(), new) for m in pattern.finditer(text)]
+
 
 def _coerce_offset(cursor_offset) -> int | None:
     try:

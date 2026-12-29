@@ -34,7 +34,6 @@ except Exception:
 
 TAG_NAME = "occurrences-highlight"
 MARK_CATEGORY = "occurrences-highlight"
-HIGHLIGHT_COLOR = "#37332a"
 DEBOUNCE_MS = 150
 MAX_MATCHES = 1000
 MIN_WORD_LEN = 2
@@ -44,6 +43,7 @@ MIN_WORD_LEN = 2
 #: movement for no benefit (applied matches cap at MAX_MATCHES anyway).
 MAX_TEXT_LEN = 500_000
 
+from .. import theme  # noqa: E402
 from .search import find_occurrences, word_at  # noqa: E402
 
 class OccurrencesManager:
@@ -68,6 +68,7 @@ class OccurrencesManager:
             ("tab-added", self._on_tab_added),
             ("tab-removed", self._on_tab_removed),
             ("active-tab-changed", self._on_active_tab_changed),
+            ("settings-changed", self._retheme),
         ):
             try:
                 hid = self._window.connect(signal, handler)
@@ -101,6 +102,14 @@ class OccurrencesManager:
         self._window_ids = []
 
     # -- window signals ----------------------------------------------
+    def _retheme(self, *_args) -> None:
+        """Recolour what is already highlighted after a theme change."""
+        self._mark_views_configured.clear()
+        for view in self._window.get_views():
+            self._ensure_tag(view.get_buffer())
+            self._configure_marks(view)
+            view.queue_draw()
+
     def _on_tab_added(self, window, tab) -> None:
         try:
             try:
@@ -398,10 +407,12 @@ class OccurrencesManager:
             tag = table.lookup(TAG_NAME)
         except Exception:
             tag = None
+        color = theme.colors().occurrence
         if tag is not None:
+            tag.set_property("background", color)  # the theme may have changed
             return tag
         try:
-            return doc.create_tag(TAG_NAME, background=HIGHLIGHT_COLOR)
+            return doc.create_tag(TAG_NAME, background=color)
         except Exception as e:
             logger.debug(f"tag create failed: {e!r}")
             return None
@@ -523,7 +534,7 @@ class OccurrencesManager:
             try:
                 attrs = GtkSource.MarkAttributes()
                 rgba = Gdk.RGBA()
-                if rgba.parse(HIGHLIGHT_COLOR):
+                if rgba.parse(theme.colors().occurrence):
                     attrs.set_background(rgba)
                 view.set_mark_attributes(MARK_CATEGORY, attrs, 10)
             except Exception as e:
@@ -562,70 +573,15 @@ class OccurrencesManager:
             if sw is None:
                 logger.debug("no ScrolledWindow found; gutter marks only")
                 return None
+            row = sw.get_parent()  # ThorTab's horizontal box
+            if not isinstance(row, Gtk.Box):
+                logger.debug("no room for a tick strip; gutter marks only")
+                return None
             strip = Gtk.DrawingArea()
-            try:
-                strip.set_size_request(8, -1)
-            except Exception:
-                pass
-            try:
-                strip.connect("draw", self._on_strip_draw, doc_key)
-            except Exception as e:
-                logger.debug(f"strip draw connect failed: {e!r}")
-                return None
-            record = self._tracked.get(doc_key)
-            try:
-                sb = sw.get_vscrollbar()
-            except Exception:
-                sb = None
-            placed = False
-            if sb is not None:
-                try:
-                    parent = sb.get_parent()
-                except Exception:
-                    parent = None
-                if parent is not None:
-                    for meth in ("pack_start", "pack_end", "add"):
-                        try:
-                            fn = getattr(parent, meth, None)
-                            if fn is None:
-                                continue
-                            if meth.startswith("pack"):
-                                fn(strip, False, False, 0)
-                            else:
-                                fn(strip)
-                            placed = True
-                            break
-                        except Exception:
-                            continue
-                    if not placed:
-                        try:
-                            parent.add(strip)
-                            placed = True
-                        except Exception as e:
-                            logger.debug(f"strip pack failed: {e!r}")
-                try:
-                    hid = sb.connect("value-changed", self._on_scroll_changed, doc_key)
-                    if record is not None:
-                        record.setdefault("strip_ids", []).append((sb, hid))
-                except Exception:
-                    pass
-                try:
-                    hid = sb.connect("size-allocate", self._on_scroll_changed, doc_key)
-                    if record is not None:
-                        record.setdefault("strip_ids", []).append((sb, hid))
-                except Exception:
-                    pass
-            if not placed:
-                logger.debug("strip pack unavailable; gutter marks only")
-                try:
-                    strip.destroy()
-                except Exception:
-                    pass
-                return None
-            try:
-                strip.show()
-            except Exception:
-                pass
+            strip.set_size_request(8, -1)
+            strip.connect("draw", self._on_strip_draw, doc_key)
+            row.pack_end(strip, False, False, 0)
+            strip.show()
             return strip
         except Exception as e:
             logger.debug(f"attach strip failed: {e!r}")
@@ -650,7 +606,7 @@ class OccurrencesManager:
             line_count = record.get("line_count", 1) or 1
             try:
                 rgba = Gdk.RGBA()
-                ok = rgba.parse(HIGHLIGHT_COLOR)
+                ok = rgba.parse(theme.colors().match_current)
                 if ok:
                     try:
                         Gdk.cairo_set_source_rgba(cr, rgba)
@@ -679,20 +635,6 @@ class OccurrencesManager:
             logger.debug(f"strip draw failed: {e!r}")
         return False
 
-    def _on_scroll_changed(self, *args) -> None:
-        try:
-            doc_key = args[-1] if args else None
-            record = self._tracked.get(doc_key)
-            if record is None:
-                return
-            strip = record.get("strip")
-            if strip is not None:
-                try:
-                    strip.queue_draw()
-                except Exception:
-                    pass
-        except Exception as e:
-            logger.debug(f"scroll changed failed: {e!r}")
 
 def attach(window) -> OccurrencesManager | None:
     """Wire occurrences highlighting to *window*.

@@ -54,7 +54,7 @@ def test_keybinding_rejects_wrong_modifiers():
 def _style_xml_colors():
     import xml.etree.ElementTree as ET
 
-    path = os.path.join(os.path.dirname(__file__), "..", "styles", "atom-one-dark.xml")
+    path = os.path.join(os.path.dirname(__file__), "..", "thor", "data", "styles", "atom-one-dark.xml")
     root = ET.parse(path).getroot()
     return {c.get("name"): (c.get("value") or "").upper() for c in root.iter("color")}
 
@@ -119,7 +119,7 @@ def test_extract_atom_scheme_end_to_end():
     from gi.repository import GtkSource
 
     manager = GtkSource.StyleSchemeManager.get_default()
-    repo_styles = os.path.join(os.path.dirname(__file__), "..", "styles")
+    repo_styles = os.path.join(os.path.dirname(__file__), "..", "thor", "data", "styles")
     try:
         if repo_styles not in (manager.get_search_path() or []):
             manager.append_search_path(repo_styles)
@@ -139,6 +139,7 @@ def test_current_theme_follows_editor_scheme():
     assert theme == tabbedterminal.atom_one_dark_theme()
 
 
+@pytest.mark.usefixtures("display")
 def test_terminal_panel_no_toolbar_buttons_or_status_label():
     if tabbedterminal.Gtk is None:
         pytest.skip("no Gtk")

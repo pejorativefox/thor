@@ -1,7 +1,6 @@
 """Solution explorer expansion behavior (needs a display, like test_gscompletion)."""
 
 import os
-import sys
 import tempfile
 
 import pytest
@@ -130,7 +129,6 @@ def test_double_click_keeps_expansion():
 def test_set_model_uses_precomputed_trees(monkeypatch):
     if _GUI is None:
         pytest.skip("no display")
-    Gtk = _GUI
     from thor.csharp import explorer as explorer_mod
     from thor.csharp.explorer import SolutionExplorer
     from thor.csharp.solution import FileNode

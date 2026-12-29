@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import logging
-import os
 
 logger = logging.getLogger(__name__)
 
@@ -16,67 +15,10 @@ try:
 except Exception:  # headless
     GObject = Gtk = Gdk = Gio = GLib = None  # type: ignore
 
+from thor.commands import get_commands
 from thor.fuzzy.matcher import fuzzy_match, markup_highlight
 
-SETTINGS_FILENAME = "state.toml"
-
-(COL_LABEL, COL_MARKUP) = range(2)
-
-
-def default_settings_path() -> str:
-    """Main config file path (``$XDG_CONFIG_HOME/thor/state.toml``).
-
-    Thor has exactly one user config file: flat keys hold window state,
-    TOML sections hold feature settings (see ``thor.state``).
-    """
-    try:
-        from thor import xdg
-
-        return xdg.state_path()
-    except Exception:
-        return os.path.join(os.path.expanduser("~/.config"), "thor", SETTINGS_FILENAME)
-
-
-def open_settings(window, path: str | None = None):
-    """Open the main config file in *window*'s editor."""
-    target = path or default_settings_path()
-    try:
-        return window.open_file(target, jump_to=True)
-    except Exception as e:
-        logger.debug(f"open settings failed: {e!r}")
-        return None
-
-
-def get_commands(window) -> list[dict]:
-    """Command registry — add new palette items here."""
-    try:
-        from thor.fonts import choose_all
-    except Exception:
-        choose_all = None  # type: ignore[assignment]
-
-    def _fonts_command():
-        if choose_all is None:
-            return None
-        return {
-            "label": "Select Fonts",
-            "detail": "Pick editor, terminal and side panel fonts",
-            "run": lambda: choose_all(window),
-        }
-
-    commands = [
-        {
-            "label": "Edit Settings file",
-            "detail": "Open the default settings file in the editor",
-            "run": lambda: open_settings(window),
-        },
-    ]
-    try:
-        _cmd = _fonts_command()
-    except Exception:
-        _cmd = None
-    if _cmd is not None:
-        commands.append(_cmd)
-    return commands
+(COL_LABEL, COL_MARKUP, COL_SHORTCUT) = range(3)
 
 
 def filter_commands(query: str, labels: list[str]) -> list[tuple[str, list[int]]]:
@@ -119,7 +61,7 @@ if Gtk is not None:
                     self.set_transient_for(parent)
                 except Exception as e:
                     logger.debug(f"palette transient_for failed: {e!r}")
-            self.set_default_size(560, 300)
+            self.set_default_size(560, 420)
             self._commands: list[dict] = []
             self._entry = Gtk.Entry()
             try:
@@ -128,12 +70,16 @@ if Gtk is not None:
                 pass
             self._entry.connect("changed", lambda _e: self._refilter())
             self._entry.connect("key-press-event", self._on_entry_key)
-            self._store = Gtk.ListStore(str, str)
+            self._store = Gtk.ListStore(str, str, str)
             self._view = Gtk.TreeView.new_with_model(self._store)
             self._view.set_headers_visible(False)
             cell = Gtk.CellRendererText()
             cell.set_property("ellipsize", 2)
-            self._view.append_column(Gtk.TreeViewColumn("Command", cell, markup=COL_MARKUP))
+            column = Gtk.TreeViewColumn("Command", cell, markup=COL_MARKUP)
+            column.set_expand(True)
+            self._view.append_column(column)
+            keys = Gtk.CellRendererText(xalign=1.0, sensitive=False)
+            self._view.append_column(Gtk.TreeViewColumn("Shortcut", keys, text=COL_SHORTCUT))
             self._view.connect("row-activated", lambda _v, _p, _c: self._activate_selected())
             scrolled = Gtk.ScrolledWindow()
             scrolled.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
@@ -163,11 +109,13 @@ if Gtk is not None:
             except Exception:
                 return
             labels = [c["label"] for c in self._commands]
+            shortcuts = {c["label"]: c.get("shortcut", "") for c in self._commands}
             for label, positions in filter_commands(query, labels):
                 if getattr(self, "_destroyed", False):
                     return
                 try:
-                    self._store.append([label, markup_highlight(label, positions)])
+                    self._store.append(
+                        [label, markup_highlight(label, positions), shortcuts[label]])
                 except Exception:
                     pass
             self._select_row(0)
@@ -289,27 +237,20 @@ class _PaletteManager:
             return
         commands = get_commands(self.window)
         dialog.set_commands(commands)
-        by_label = {c["label"]: c for c in commands}
+        chosen: list[str] = []
 
         def _on_activate(_w, label: str):
-            try:
-                by_label[label]["run"]()
-            except Exception as e:
-                logger.debug(f"palette command {label!r} failed: {e!r}")
-            finally:
-                try:
-                    dialog.destroy()
-                except Exception:
-                    pass
+            chosen.append(label)
+            dialog.response(Gtk.ResponseType.OK)
 
         dialog.connect("activate-command", _on_activate)
         try:
             dialog.run()
         finally:
-            try:
-                dialog.destroy()
-            except Exception:
-                pass
+            dialog.destroy()
+        # Run after the palette is gone: commands may open their own dialogs.
+        if chosen:
+            next(c for c in commands if c["label"] == chosen[0])["run"]()
 
 
 def attach(window) -> _PaletteManager | None:
@@ -345,10 +286,7 @@ def detach(window) -> None:
 
 
 __all__ = [
-    "SETTINGS_FILENAME",
     "CommandPaletteDialog",
-    "default_settings_path",
-    "open_settings",
     "get_commands",
     "filter_commands",
     "attach",

@@ -6,7 +6,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import tempfile
 
 try:
     import tomllib
@@ -16,7 +15,7 @@ except ImportError:  # Python 3.10: no stdlib tomllib
     except ImportError:
         tomllib = None  # type: ignore[assignment]
 
-from . import xdg
+from . import fileio, xdg
 
 logger = logging.getLogger(__name__)
 
@@ -38,11 +37,9 @@ DEFAULT_STATE = {
     "word_wrap": False,
 }
 
-#: Feature settings live in TOML sections of the same state.toml file, so
-#: Thor has exactly one user config file. Flat keys above are window state;
-#: sections (e.g. ``[csharp]``, ``[features]``) are feature configuration.
-#: Each feature owns its own defaults and reads its section via
-#: :func:`load_sections`; this module just stores what it is given.
+#: Preferences belong in settings.toml (``thor.settings``). The font and
+#: word-wrap keys above and any sections (``[csharp]``, ``[features]``) were
+#: written by older versions; they are kept and read as fallbacks.
 
 
 def _legacy_path() -> str:
@@ -159,8 +156,8 @@ def _toml_loads(data: bytes) -> dict:
             import io
 
             saved = tomllib.load(io.BytesIO(data))
-        except Exception:
-            logger.debug("state TOML decode failed; using defaults", exc_info=True)
+        except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+            logger.warning("state.toml is not valid TOML; using defaults", exc_info=True)
             return {}
         return saved if isinstance(saved, dict) else {}
     return _fallback_parse(data)
@@ -218,51 +215,16 @@ def load_sections(path: str | None = None) -> dict[str, dict]:
 
 
 def save_state(state: dict, path: str | None = None, sections: dict | None = None) -> None:
-    """Save window/panel state (+ optional config sections) atomically (TOML).
+    """Save window/panel state (+ optional config sections) atomically.
 
-    When ``sections`` is None, any sections already present in the file
-    are preserved so flat-state writers never clobber feature config.
+    When ``sections`` is None, sections already in the file are preserved.
     """
     state_path = path or xdg.state_path()
-    tmp = None
     try:
         if sections is None:
-            try:
-                with open(state_path, "rb") as f:
-                    saved = _toml_loads(f.read())
-                sections = {
-                    name: vals
-                    for name, vals in saved.items()
-                    if isinstance(vals, dict)
-                }
-            except OSError:
-                sections = {}
-        xdg.ensure_dir(os.path.dirname(state_path))
-        payload = dict(DEFAULT_STATE)
-        payload.update(state)
-        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(state_path) or ".", prefix=".state-", suffix=".tmp")
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(_encode(payload, sections))
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, state_path)
-        tmp = None
-        try:
-            dir_fd = os.open(os.path.dirname(state_path) or ".", os.O_RDONLY)
-        except OSError:
-            dir_fd = None
-        if dir_fd is not None:
-            try:
-                os.fsync(dir_fd)
-            except OSError:
-                logger.debug("save_state: dir fsync failed", exc_info=True)
-            finally:
-                os.close(dir_fd)
-    except Exception as e:
-        logger.warning("save_state failed: %r", e, exc_info=True)
-    finally:
-        if tmp is not None:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+            sections = load_sections(state_path)
+        os.makedirs(os.path.dirname(state_path) or ".", exist_ok=True)
+        fileio.write_atomic(
+            state_path, _encode({**DEFAULT_STATE, **state}, sections).encode("utf-8"))
+    except OSError:
+        logger.warning("cannot save %s", state_path, exc_info=True)

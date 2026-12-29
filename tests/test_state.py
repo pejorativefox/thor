@@ -95,6 +95,7 @@ def test_legacy_json_migration(tmp_path, monkeypatch):
     assert loaded["side_panel_size"] == 350
 
 
+@pytest.mark.usefixtures("display")
 def test_thor_panel_target_visibility():
     pytest.importorskip("gi")
     from thor.panel import ThorPanel
@@ -123,9 +124,10 @@ def test_thor_panel_target_visibility():
     assert panel.get_visible() is True
 
 
+@pytest.mark.usefixtures("gtk")
 def test_window_panel_state_restore_and_focus(monkeypatch):
     pytest.importorskip("gi")
-    from gi.repository import Gtk, GLib
+    from gi.repository import Gtk
     from thor.window import ThorWindow
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -189,6 +191,7 @@ def test_window_panel_state_restore_and_focus(monkeypatch):
             win.destroy()
 
 
+@pytest.mark.usefixtures("gtk")
 def test_window_position_and_size_persistence(monkeypatch):
     pytest.importorskip("gi")
     from gi.repository import Gtk
@@ -231,6 +234,7 @@ def test_window_position_and_size_persistence(monkeypatch):
             win.destroy()
 
 
+@pytest.mark.usefixtures("gtk")
 def test_window_manager_close_persists_state(monkeypatch):
     pytest.importorskip("gi")
     from gi.repository import Gtk, Gdk

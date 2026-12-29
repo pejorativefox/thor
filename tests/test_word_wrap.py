@@ -40,6 +40,7 @@ def isolated_state(tmp_path, monkeypatch):
     return state_file
 
 
+@pytest.mark.usefixtures("gtk")
 def test_ctrl_r_toggles_wrap_on_all_views(isolated_state):
     Gtk, Gdk = _setup_gtk()
     win = _make_window(Gtk)
@@ -68,6 +69,7 @@ def test_ctrl_r_toggles_wrap_on_all_views(isolated_state):
         win.destroy()
 
 
+@pytest.mark.usefixtures("gtk")
 def test_new_tabs_inherit_wrap_setting(isolated_state):
     Gtk, Gdk = _setup_gtk()
     win = _make_window(Gtk)
@@ -88,6 +90,7 @@ def test_new_tabs_inherit_wrap_setting(isolated_state):
         win2.destroy()
 
 
+@pytest.mark.usefixtures("gtk")
 def test_ctrl_r_declined_when_terminal_focused(isolated_state):
     Gtk, Gdk = _setup_gtk()
     win = _make_window(Gtk)

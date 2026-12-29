@@ -1,8 +1,6 @@
 """Keybinds tab-switching shortcuts (headless)."""
 
-import types
 
-import pytest
 
 import thor.keybinds as keybinds
 
@@ -265,7 +263,7 @@ def test_cut_last_line_deletes_text_only(monkeypatch):
 def test_ctrl_w_closes_active_tab_when_editor_focused(monkeypatch):
     window, _v, _b, _s = _clip_ns(monkeypatch, ["hello"], focus=True)
     closed = []
-    window.close_tab = lambda tab: closed.append(tab)
+    window.request_close_tab = lambda tab: closed.append(tab)
     assert _key(window)("w", True, False, False) is True
     assert closed == [window.active]
 
@@ -273,6 +271,6 @@ def test_ctrl_w_closes_active_tab_when_editor_focused(monkeypatch):
 def test_ctrl_w_falls_through_when_unfocused(monkeypatch):
     window, _v, _b, _s = _clip_ns(monkeypatch, ["hello"], focus=False)
     closed = []
-    window.close_tab = lambda tab: closed.append(tab)
+    window.request_close_tab = lambda tab: closed.append(tab)
     assert _key(window)("w", True, False, False) is False
     assert closed == []

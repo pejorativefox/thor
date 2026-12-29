@@ -7,8 +7,6 @@ tests/conftest.py; a few are re-exported below for backward compat.
 
 from conftest import FakeBuffer, FakeDoc, FakeWindow, _init_repo, _touch  # noqa: F401
 
-import os
-import sys
 
 
 from thor.csharp import dotnet_cli, testing, intelligence

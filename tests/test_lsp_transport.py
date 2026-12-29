@@ -1,7 +1,5 @@
 """Unit tests for LSP Content-Length framing (headless, no GTK)."""
 
-import os
-import sys
 
 
 from thor.csharp import lsp_transport

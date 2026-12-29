@@ -8,11 +8,12 @@ interface indirection, no dynamic typelib hacks.
 from __future__ import annotations
 
 import logging
+import os
 import signal
 
-logger = logging.getLogger(__name__)
+from .. import theme
 
-import os
+logger = logging.getLogger(__name__)
 
 PANEL_TITLE = "Terminal"
 PANEL_ICONS = ("utilities-terminal", "terminal", "dialog-information")
@@ -34,8 +35,6 @@ def _resolve_shell_argv() -> list[str]:
 
 BASE_LABEL = "Terminal"
 
-SCHEME_SETTINGS_SCHEMA = "org.x.editor.preferences.editor"
-SCHEME_SETTINGS_KEY = "scheme"
 ATOM_SCHEME_ID = "atom-one-dark"
 
 #: Hardcoded Atom One Dark terminal theme. Mirrors styles/atom-one-dark.xml
@@ -244,7 +243,6 @@ try:
 except Exception:
     GObject = Gtk = Gdk = Gio = GLib = Pango = Vte = GtkSource = None  # type: ignore[no-redef]
 
-from ..keys import decode_key_event
 
 def _pick_icon(candidates: tuple[str, ...]) -> str:
     if Gtk is None:
@@ -279,41 +277,9 @@ def _rgba_to_hex(rgba) -> str | None:
     except Exception:
         return None
 
-def _settings_schema_installed() -> bool:
-    """True when the editor GSettings schema exists.
-
-    ``Gio.Settings.new()`` aborts the process with a fatal
-    GLib-GIO-ERROR (uncatchable from Python) when the schema is
-    missing — e.g. ``org.x.editor`` on non-Mint systems. Always probe
-    via SettingsSchemaSource first."""
-    if Gio is None:
-        return False
-    try:
-        source = Gio.SettingsSchemaSource.get_default()
-        if source is None:
-            return False
-        return source.lookup(SCHEME_SETTINGS_SCHEMA, True) is not None
-    except Exception as e:
-        logger.debug(f"schema probe failed: {e!r}")
-        return False
-
-def current_scheme_id() -> str | None:
-    """Current editor color-scheme id (GSettings), or None if unknown."""
-    if Gio is None:
-        return None
-    if not _settings_schema_installed():
-        # No xed/GSettings schema on this system (e.g. Arch/Omarchy):
-        # fall back to Thor's built-in default so the terminal still
-        # matches the editor instead of crashing at startup.
-        return ATOM_SCHEME_ID
-    try:
-        settings = Gio.Settings.new(SCHEME_SETTINGS_SCHEMA)
-        scheme_id = settings.get_string(SCHEME_SETTINGS_KEY)
-    except Exception as e:
-        logger.debug(f"editor scheme lookup failed: {e!r}")
-        return None
-    scheme_id = (scheme_id or "").strip()
-    return scheme_id or None
+def current_scheme_id() -> str:
+    """The editor's colour scheme id; the terminal follows it."""
+    return theme.active_id()
 
 def extract_scheme_colors(scheme_id: str):
     """Semantic hex colors for a GtkSource style-scheme id.
@@ -327,28 +293,10 @@ def extract_scheme_colors(scheme_id: str):
     if not wanted:
         return None
     try:
-        manager = GtkSource.StyleSchemeManager.get_default()
+        manager = theme.scheme_manager()
     except Exception as e:
         logger.debug(f"scheme manager unavailable: {e!r}")
         return None
-    # ensure thor styles dir is visible
-    try:
-        seen = set(manager.get_search_path() or [])
-        try:
-            from thor import xdg
-            s_dirs = xdg.styles_dirs()
-        except Exception:
-            styledir = os.environ.get("THOR_STYLE_DIR") or os.path.expanduser("~/.local/share/thor/styles")
-            s_dirs = [styledir]
-        for s_dir in s_dirs:
-            if s_dir and s_dir not in seen and os.path.isdir(s_dir):
-                try:
-                    manager.append_search_path(s_dir)
-                    seen.add(s_dir)
-                except Exception:
-                    pass
-    except Exception:
-        pass
     try:
         scheme = manager.get_scheme(wanted)
     except Exception as e:
@@ -579,7 +527,7 @@ if Gtk is not None:
                         None,
                         -1,
                         None,
-                        lambda _t, _p, _e: None,
+                        lambda *_: None,
                         None,
                     )
                     # Async launch reports pid via callback; None here means
@@ -976,34 +924,13 @@ def attach(window) -> object | None:
     except Exception as e:
         logger.debug(f"window keys register failed: {e!r}")
 
-    # live scheme tracking: re-tint on GSettings change
-    scheme_settings = None
-    scheme_changed_id = None
-    try:
-        if Gio is not None and _settings_schema_installed():
-            settings = Gio.Settings.new(SCHEME_SETTINGS_SCHEMA)
-            scheme_settings = settings
-
-            def _on_scheme_changed(*_a):
-                try:
-                    panel.apply_editor_theme()
-                except Exception as e:
-                    logger.debug(f"scheme re-tint failed: {e!r}")
-
-            scheme_changed_id = settings.connect(
-                f"changed::{SCHEME_SETTINGS_KEY}", _on_scheme_changed
-            )
-    except Exception as e:
-        logger.debug(f"scheme watch failed: {e!r}")
-        scheme_settings = None
-        scheme_changed_id = None
+    changed_id = window.connect("settings-changed", lambda *_: panel.apply_editor_theme())
 
     # stash for detach
     try:
         window._thor_terminal_panel = panel  # type: ignore[attr-defined]
         window._thor_terminal_key_handler = _handle_key  # type: ignore[attr-defined]
-        window._thor_terminal_scheme_settings = scheme_settings  # type: ignore[attr-defined]
-        window._thor_terminal_scheme_changed_id = scheme_changed_id  # type: ignore[attr-defined]
+        window._thor_terminal_settings_id = changed_id  # type: ignore[attr-defined]
     except Exception:
         pass
 
@@ -1015,19 +942,15 @@ def detach(window) -> None:
         return
     panel = getattr(window, "_thor_terminal_panel", None)
     key_handler = getattr(window, "_thor_terminal_key_handler", None)
-    scheme_settings = getattr(window, "_thor_terminal_scheme_settings", None)
-    scheme_changed_id = getattr(window, "_thor_terminal_scheme_changed_id", None)
+    changed_id = getattr(window, "_thor_terminal_settings_id", None)
 
     if key_handler is not None:
         try:
             window.unregister_key_handler(key_handler)
         except Exception:
             pass
-    if scheme_changed_id is not None:
-        try:
-            scheme_settings.disconnect(scheme_changed_id)
-        except Exception:
-            pass
+    if changed_id is not None:
+        window.disconnect(changed_id)
     if panel is not None:
         bottom = _safe(lambda: window.get_bottom_panel())
         if bottom is not None:
@@ -1044,8 +967,7 @@ def detach(window) -> None:
     try:
         window._thor_terminal_panel = None  # type: ignore[attr-defined]
         window._thor_terminal_key_handler = None  # type: ignore[attr-defined]
-        window._thor_terminal_scheme_settings = None  # type: ignore[attr-defined]
-        window._thor_terminal_scheme_changed_id = None  # type: ignore[attr-defined]
+        window._thor_terminal_settings_id = None  # type: ignore[attr-defined]
     except Exception:
         pass
 
@@ -1055,10 +977,7 @@ __all__ = [
     "_resolve_shell_argv",
     "BASE_LABEL",
     "ATOM_ONE_DARK",
-    "_settings_schema_installed",
     "SCHEME_STYLE_MAP",
-    "SCHEME_SETTINGS_SCHEMA",
-    "SCHEME_SETTINGS_KEY",
     "ATOM_SCHEME_ID",
     "atom_one_dark_theme",
     "palette_from_scheme_colors",

@@ -7,6 +7,7 @@ import types
 import pytest
 
 
+@pytest.mark.usefixtures("gtk")
 def test_ctrl_shift_o_opens_shared_folder_dialog():
     gi = pytest.importorskip("gi")
     try:
