@@ -33,6 +33,23 @@ A standalone `GtkSourceView` editor that bakes modern comforts in-process (no li
   new terminal tab, `Ctrl+Shift+W` closes one, `` Ctrl+` `` jumps focus
   to the terminal and back.
 
+**Find, replace and search**
+- `Ctrl+F` finds, `Ctrl+H` also replaces (Replace All is one undo step),
+  `Ctrl+Shift+F` searches the whole project, unsaved edits included.
+- `Ctrl+L` goes to a line (`120` or `120:8`).
+
+**Your files are safe**
+- Closing a tab or window with unsaved changes asks first. A failed save
+  says why and keeps the tab open.
+- With a folder open, unsaved edits are backed up every few seconds and come
+  back after a crash. Windows without a folder have no such backup.
+- Encoding, line endings, permissions and symlinks are kept as they were.
+  Binary files and files over 20 MB are not opened for editing.
+
+**Status bar**
+- Position, git branch, indentation, encoding, line endings and language.
+  Turn it off with `Toggle Status Bar` in the command palette.
+
 **Reopen closed tabs**
 - `Ctrl+Shift+T` reopens the last closed document (repeat to restore
   older ones), keeping its cursor position.
@@ -57,21 +74,34 @@ A standalone `GtkSourceView` editor that bakes modern comforts in-process (no li
 **Small helpers**
 - `thor-open 'file.cs:line:col'` opens a file at an exact position —
   handy for terminal links (`thor-open` understands `file:line` and `file(line)`).
-- One extra dark-friendly color scheme (`styles/atom-one-dark.xml`) is installed automatically
-  and used by default (gutter-friendly, via `GtkSource.StyleSchemeManager`).
+- A dark and a light color scheme are included; pick any installed
+  GtkSourceView scheme with `Theme: …` in the command palette.
 
 ## Install
 
-You need **python3-gi**, **gir1.2-gtk-3.0**, **gir1.2-gtksource-4** and for C# the
-**dotnet SDK** plus Roslyn:
+GTK comes from your distribution:
 
 ```bash
-dotnet tool install --global roslyn-language-server
-pip install -e .          # provides `thor` console script
-# or run without install:
-python -m thor
-./thor-cli
+# Debian / Ubuntu
+sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-gtksource-4 gir1.2-vte-2.91
+# Fedora
+sudo dnf install python3-gobject gtk3 gtksourceview4 vte291
+# Arch
+sudo pacman -S python-gobject gtk3 gtksourceview4 vte3
 ```
+
+Then, from a checkout, either of:
+
+```bash
+./install.sh              # launchers, desktop entry and icons for your user
+pip install -e .          # `thor`, `thor-code`, `thor-open`; the Python must see the system's PyGObject
+```
+
+or run it in place with `./thor-cli`. `thor --doctor` (or `python3 doctor.py`)
+reports anything missing.
+
+For C#, install the .NET SDK and
+`dotnet tool install --global roslyn-language-server`.
 
 Launch:
 
@@ -82,30 +112,47 @@ thor-open 'file.cs:line:col'     # open at location
 THOR_DEBUG=1 thor                # verbose [thor:*] traces + marker log
 ```
 
-Styles, `csharp.lang`, icons, desktop entry, and launchers are installed
-via `./install.sh` to standard XDG directories:
-
-```bash
-./install.sh  # installs assets to ~/.local/share, logs to ~/.local/state, and launchers to ~/.local/bin
-```
-
 ### XDG Directory Layout
 
 - **Desktop Entry**: `~/.local/share/applications/dev.thor.Editor.desktop` (`$XDG_DATA_HOME/applications/`)
 - **Icons**: `~/.local/share/icons/hicolor/{scalable,256x256}/apps/dev.thor.Editor.{svg,png}`
-- **Styles**: `~/.local/share/gtksourceview-4/styles/` and `~/.local/share/thor/styles/`
-- **Language Specs**: `~/.local/share/gtksourceview-4/language-specs/`
-- **Configuration**: `~/.config/thor/` (`$XDG_CONFIG_HOME/thor/`)
-- **Cache**: `~/.cache/thor/project-mode/` (`$XDG_CACHE_HOME/thor/`)
-- **Logs & State**: `~/.local/state/thor/logs/` (`$XDG_STATE_HOME/thor/logs/`)
+- **Your own color schemes**: `~/.local/share/thor/styles/`
+- **Settings**: `~/.config/thor/settings.toml`; window state in `state.toml` next to it
+- **Sessions and unsaved edits**: `~/.local/state/thor/sessions/`
+- **Logs**: `~/.local/state/thor/logs/`
 - **Launchers**: `~/.local/bin/` (`$XDG_BIN_HOME`)
 
+## Settings
+
+`Edit Settings file` in the command palette opens
+`~/.config/thor/settings.toml`, created with every option explained. Changes
+apply when you save it.
+
+```toml
+[editor]
+tab_width = 4
+insert_spaces = true
+
+[appearance]
+theme = "atom-one-light"
+statusbar = true
+
+[languages.go]            # per language
+insert_spaces = false
+```
+
+`.editorconfig` files are honoured and win over these settings.
+
 ## Everyday shortcuts
+
+`Ctrl+Shift+P` lists every command with its shortcut.
 
 | Keys | What it does |
 | ---- | ------------ |
 | `Ctrl+Shift+O` | Open a project folder in a new window |
-| `Ctrl+Shift+P` | Command palette (`Edit Settings file` opens `~/.config/thor/settings.toml`) |
+| `Ctrl+Shift+P` | Command palette |
+| `Ctrl+P` | Go to file |
+| `Ctrl+S` / `Ctrl+Shift+S` / `Ctrl+W` | Save / save as / close tab |
 | `Ctrl+B` | Hide/show all panes (focus mode) |
 | `Ctrl+J` / `Ctrl+E` | Toggle bottom / side pane |
 | `Ctrl+PageUp` / `Ctrl+PageDown` | Previous / next tab |
@@ -117,6 +164,9 @@ via `./install.sh` to standard XDG directories:
 | `Alt+Enter` | Quick fix for the error at the cursor (C#) |
 | `Shift+Alt+F` | Format the file (C#) |
 | `Ctrl+F` / `F3` / `Shift+F3` | Find bar / next / previous |
+| `Ctrl+H` | Find and replace |
+| `Ctrl+Shift+F` | Find in files |
+| `Ctrl+L` | Go to line (in the terminal: clear) |
 | `Ctrl+R` | Toggle word wrap (not in the terminal — that's reverse-search) |
 
 ## Something not working?
@@ -124,8 +174,7 @@ via `./install.sh` to standard XDG directories:
 Run the self-check first:
 
 ```bash
-python3 doctor.py          # checks Thor
-python3 doctor.py --help   # filtered
+thor --doctor              # or, from a checkout: python3 doctor.py
 ```
 
 The usual culprits:
@@ -139,7 +188,7 @@ The usual culprits:
    exit path, so one quit can never take down a sibling window. Global
    `~/.config/thor/state.toml` is last-writer-wins by design.
 2. **Panes are hidden.** New panels live in the side/bottom panes; turn
-   them on via View → Side Pane / Bottom Pane (or `Ctrl+B` / `Ctrl+E` / `Ctrl+J`).
+   them on with `Ctrl+E` (side), `Ctrl+J` (bottom) or `Ctrl+B` (all).
 3. **C# completions missing.** Make sure the dotnet SDK and
    `roslyn-language-server` are installed (see above). The C# Output
    panel at the bottom shows what the language server is doing.
@@ -150,10 +199,16 @@ server stderr: `~/.local/state/thor/logs/roslyn-stderr.log`.
 
 ## For developers
 
-The test suite runs under `pytest` — `pytest-xvfb` auto-creates a virtual display:
-
 ```bash
-python3 -m pytest -q
+pip install -e '.[dev]'
+python3 -m pytest -q      # pytest-xvfb provides a virtual display
+ruff check .
 ```
 
-Thor headless modules (`thor/csharp/*`, `thor/project`, etc.) import without a display.
+Without GtkSourceView the window tests are skipped; set `THOR_REQUIRE_GUI=1`
+to make that an error, as CI does.
+
+Where things live: `thor/fileio.py` reads and writes files (no GTK),
+`thor/document.py` is the buffer, view and tab, `thor/window*.py` the window,
+`thor/commands.py` the command list, `thor/keys.py` documents which feature owns
+which shortcut, and `thor/host.py` attaches the features.
