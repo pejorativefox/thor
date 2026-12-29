@@ -29,6 +29,9 @@ ROSSLYN_SOLUTION_OPEN = "solution/open"
 DiagnosticsCallback = Callable[[str, list], None]
 ErrorCallback = Callable[[str], None]
 
+#: Quiet time after an edit before asking for diagnostics.
+DIAGNOSTIC_PULL_DELAY_S = 0.4
+
 
 def resolve_server_command(configured: str) -> Optional[List[str]]:
     """Turn the configured roslyn path into an argv list, or None if missing."""
@@ -43,7 +46,7 @@ def resolve_server_command(configured: str) -> Optional[List[str]]:
         which = shutil.which(configured)
         if which:
             return [which]
-        # `dotnet tool install -g roslyn-language-server` drops it in ~/.dotnet/tools.
+        # `dotnet tool install -g --prerelease roslyn-language-server` drops it in ~/.dotnet/tools.
         fallback = os.path.expanduser(f"~/.dotnet/tools/{configured}")
         if os.path.isfile(fallback):
             return [fallback]
@@ -100,6 +103,12 @@ class RoslynManager:
         self.state = "stopped"
         self.last_error = ""
         self.capabilities: dict = {}
+        # Pull diagnostics (LSP 3.17). Current servers never publish: they
+        # register one or more sources, each asked per document.
+        self._diagnostic_sources: Dict[str, Optional[str]] = {}
+        self._diagnostic_results: Dict[str, Dict[Optional[str], dict]] = {}
+        self._pull_uris: set = set()
+        self._pull_timer: Optional[threading.Timer] = None
 
     # -- lifecycle -----------------------------------------------------
     def start(
@@ -153,9 +162,18 @@ class RoslynManager:
             self.pending.clear()
             self.open_docs.clear()
             self._doc_text.clear()
+            self._reset_diagnostics_locked()
             self.state = "stopped"
         if transport is not None:
             transport.stop()
+
+    def _reset_diagnostics_locked(self) -> None:
+        self._diagnostic_sources.clear()
+        self._diagnostic_results.clear()
+        self._pull_uris.clear()
+        if self._pull_timer is not None:
+            self._pull_timer.cancel()
+            self._pull_timer = None
 
     def _on_transport_exit(self, returncode: Optional[int]) -> None:
         """The server died on its own: release it so Refresh can restart."""
@@ -169,6 +187,7 @@ class RoslynManager:
             self.pending.clear()
             self.open_docs.clear()
             self._doc_text.clear()
+            self._reset_diagnostics_locked()
             self.state = "error"
             log_hint = f" Server log: {self.stderr_log_path}" if self.stderr_log_path else ""
             lines = [f"Roslyn language server exited (code {returncode}).{log_hint}"]
@@ -220,6 +239,7 @@ class RoslynManager:
                 "textDocument": {
                     "synchronization": {"didSave": True},
                     "publishDiagnostics": {"relatedInformation": True},
+                    "diagnostic": {"dynamicRegistration": True},
                     "completion": {
                         "completionItem": {
                             "snippetSupport": True,
@@ -242,7 +262,11 @@ class RoslynManager:
                     "codeAction": {},
                     "formatting": {},
                 },
-                "workspace": {"workspaceFolders": True},
+                "workspace": {
+                    "workspaceFolders": True,
+                    "configuration": True,
+                    "diagnostics": {"refreshSupport": True},
+                },
             },
             "workspaceFolders": [{"uri": root_uri, "name": "workspace"}],
         }
@@ -271,6 +295,9 @@ class RoslynManager:
             self.capabilities = capabilities
             transport = self.transport
             sln = self.solution_path
+            provider = capabilities.get("diagnosticProvider")
+            if isinstance(provider, dict):
+                self._diagnostic_sources["static"] = provider.get("identifier")
         logger.debug("Roslyn initialize OK; sending initialized + solution/open")
         if transport is None:
             return
@@ -306,6 +333,101 @@ class RoslynManager:
                 self.ui_dispatch(lambda: cb(uri, diagnostics))
         elif method == "window/showMessage":
             logger.debug(f"roslyn: {params.get('message', '')}")
+        elif method == "workspace/projectInitializationComplete":
+            self.pull_diagnostics()
+        if "id" in message:
+            self._answer(message["id"], method, params)
+
+    def _answer(self, request_id, method: str, params: dict) -> None:
+        """Reply to a request from the server; it may wait for the answer."""
+        reply: dict = {"jsonrpc": "2.0", "id": request_id, "result": None}
+        if method == "workspace/configuration":
+            reply["result"] = [None] * len(params.get("items") or [])  # server defaults
+        elif method in ("client/registerCapability", "client/unregisterCapability"):
+            self._register(method, params)
+        elif method not in ("workspace/diagnostic/refresh", "window/workDoneProgress/create",
+                            "window/showMessageRequest"):
+            del reply["result"]
+            reply["error"] = {"code": -32601, "message": f"not supported: {method}"}
+        with self._lock:
+            transport = self.transport
+        if transport is not None:
+            transport.send(reply)
+        if method in ("client/registerCapability", "workspace/diagnostic/refresh"):
+            self.pull_diagnostics()
+
+    def _register(self, method: str, params: dict) -> None:
+        # The misspelling "unregisterations" is the protocol's.
+        adding = method == "client/registerCapability"
+        with self._lock:
+            for item in params.get("registrations" if adding else "unregisterations") or []:
+                if item.get("method") != "textDocument/diagnostic":
+                    continue
+                if adding:
+                    options = item.get("registerOptions") or {}
+                    languages = {selector.get("language")
+                                 for selector in options.get("documentSelector") or []}
+                    if languages and not languages & {"csharp", None}:
+                        continue  # Razor
+                    self._diagnostic_sources[item.get("id", "")] = options.get("identifier")
+                else:
+                    self._diagnostic_sources.pop(item.get("id", ""), None)
+
+    # -- pull diagnostics ----------------------------------------------
+    def pull_diagnostics(self, uri: Optional[str] = None) -> None:
+        """Ask for diagnostics soon: for *uri*, or for every open document."""
+        with self._lock:
+            if not self._diagnostic_sources or self.transport is None:
+                return
+            self._pull_uris.update([uri] if uri else self.open_docs)
+            if not self._pull_uris:
+                return
+            if self._pull_timer is not None:
+                self._pull_timer.cancel()
+            self._pull_timer = threading.Timer(DIAGNOSTIC_PULL_DELAY_S, self._pull_now)
+            self._pull_timer.daemon = True
+            self._pull_timer.start()
+
+    def _pull_now(self) -> None:
+        with self._lock:
+            self._pull_timer = None
+            sources = set(self._diagnostic_sources.values())
+            wanted = [(uri, self.open_docs[uri], self._diagnostic_results.get(uri, {}))
+                      for uri in self._pull_uris if uri in self.open_docs]
+            self._pull_uris.clear()
+        for uri, version, previous in wanted:
+            for source in sources:
+                params: dict = {"textDocument": {"uri": uri}}
+                if source is not None:
+                    params["identifier"] = source
+                result_id = previous.get(source, {}).get("resultId")
+                if result_id is not None:
+                    params["previousResultId"] = result_id
+                self.request(
+                    "textDocument/diagnostic", params,
+                    lambda message, uri=uri, version=version, source=source:
+                        self._on_pulled(uri, version, source, message))
+
+    def _on_pulled(self, uri: str, version: int, source: Optional[str], message: dict) -> None:
+        result = message.get("result")
+        if not isinstance(result, dict) or result.get("kind") != "full":
+            return  # unchanged, cancelled or failed: keep what is shown
+        with self._lock:
+            if self.open_docs.get(uri) != version:
+                return  # edited or closed since; a newer pull is on its way
+            results = self._diagnostic_results.setdefault(uri, {})
+            results[source] = result
+            merged: dict = {}
+            for part in results.values():
+                for item in part.get("items") or []:
+                    # Sources overlap; hints only grey out code, as in VS Code.
+                    if item.get("severity") != 4:
+                        start = (item.get("range") or {}).get("start") or {}
+                        key = (start.get("line"), start.get("character"),
+                               item.get("code"), item.get("message"))
+                        merged.setdefault(key, item)
+        if self.on_diagnostics is not None:
+            self.on_diagnostics(uri, list(merged.values()))
 
     # -- document sync -------------------------------------------------
     # Roslyn only tracks C# documents. A didOpen for any other extension
@@ -326,6 +448,7 @@ class RoslynManager:
             "textDocument/didOpen",
             {"textDocument": {"uri": uri, "languageId": language_id, "version": version, "text": text}},
         )
+        self.pull_diagnostics(uri)
 
     def did_change(self, path: str, version: int, text: str) -> None:
         if not path.lower().endswith(".cs"):
@@ -353,6 +476,7 @@ class RoslynManager:
                 "contentChanges": [change],
             },
         )
+        self.pull_diagnostics(uri)
 
     def did_close(self, path: str) -> None:
         if not path.lower().endswith(".cs"):
@@ -369,6 +493,7 @@ class RoslynManager:
                 return
             self.open_docs.pop(uri, None)
             self._doc_text.pop(uri, None)
+            self._diagnostic_results.pop(uri, None)
         transport.send_notification("textDocument/didClose", {"textDocument": {"uri": uri}})
 
     def did_save(self, path: str, text: str) -> None:
@@ -382,7 +507,7 @@ class RoslynManager:
         transport.send_notification(
             "textDocument/didSave", {"textDocument": {"uri": uri}, "text": text}
         )
-
+        self.pull_diagnostics()  # other open files may depend on this one
 
     # -- requests (completion/hover/definition/references/actions/format)
     def request(self, method: str, params: dict, callback) -> Optional[int]:

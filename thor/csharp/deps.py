@@ -95,7 +95,7 @@ def check_toolchain(dotnet="dotnet", roslyn_server="~/.dotnet/tools/roslyn-langu
         issues.append(DependencyIssue(
             name="roslyn-language-server",
             detail=f"configured {roslyn_server!r} not found",
-            hint="dotnet tool install --global roslyn-language-server",
+            hint="dotnet tool install --global --prerelease roslyn-language-server",
         ))
     return issues
 

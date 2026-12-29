@@ -101,7 +101,7 @@ or run it in place with `./thor-cli`. `thor --doctor` (or `python3 doctor.py`)
 reports anything missing.
 
 For C#, install the .NET SDK and
-`dotnet tool install --global roslyn-language-server`.
+`dotnet tool install --global --prerelease roslyn-language-server`.
 
 Launch:
 

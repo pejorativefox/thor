@@ -109,7 +109,7 @@ def main() -> int:
     roslyn = os.path.expanduser("~/.dotnet/tools/roslyn-language-server")
     check("roslyn-language-server",
           os.path.isfile(roslyn) or shutil.which("roslyn-language-server") is not None,
-          "dotnet tool install --global roslyn-language-server")
+          "dotnet tool install --global --prerelease roslyn-language-server")
 
     print("\n-- logs --")
     for path in (xdg.marker_log_path(), os.path.join(xdg.roslyn_log_dir(), "roslyn-stderr.log")):
