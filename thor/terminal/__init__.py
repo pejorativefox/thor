@@ -675,7 +675,7 @@ if Gtk is not None:
             except Exception as e:
                 logger.debug("close kill failed: %r", e, exc_info=True)
             try:
-                term.feed_child(b"exit\n", -1)
+                term.feed_child(b"exit\n")
             except Exception as e:
                 logger.debug("close feed exit failed: %r", e, exc_info=True)
             try:

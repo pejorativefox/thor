@@ -659,6 +659,8 @@ if Gtk is not None:
                 root = _session.get_window_root(win)
                 if root is None and folder and os.path.isdir(folder):
                     root = os.path.abspath(folder)
+                if _session.is_loose(_session.session_root(win)):
+                    root = _session.claim_crashed()
                 restored = _session.restore_into_window(
                     win, root, extra_files=files, extra_lines=file_lines
                 ) if root else False

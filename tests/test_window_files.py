@@ -310,3 +310,52 @@ def test_python_files_use_python_3(gtk, make_window, project):
     window = make_window(project)
     document = window.open_file(str(project / "x.py")).get_document()
     assert document.get_language().get_id() == "python3"
+
+
+def test_crashed_window_without_folder_comes_back(gtk, make_window, project, monkeypatch):
+    window = make_window()
+    _type(window.open_file(str(project / "a.txt")), "X")
+    _type(window.create_tab(), "note")
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "getpid", lambda: 2**22 + 1)  # no such process
+        assert window.save_session_now()
+    root = session.claim_crashed()
+    assert session.claim_crashed() == root  # still ours until dealt with
+    recovered = make_window()
+    assert session.restore_into_window(recovered, root)
+    assert [d.text() for d in recovered.get_documents()] == ["Xone\ntwo\nthree\n", "note"]
+    recovered.answers = [DISCARD]
+    assert recovered._on_delete_event() is False
+    recovered.save_session_now()  # teardown saves again
+    window._close_confirmed = True
+    assert session.claim_crashed() is None
+
+
+def test_running_window_is_not_claimed(gtk, make_window, project, monkeypatch):
+    window = make_window()
+    _type(window.open_file(str(project / "a.txt")), "X")
+    window.save_session_now()
+    monkeypatch.setattr(session, "_is_running", lambda _pid: True)
+    assert session.claim_crashed() is None
+
+
+def test_saving_everything_removes_the_loose_backup(gtk, make_window, project):
+    window = make_window()
+    tab = window.open_file(str(project / "a.txt"))
+    _type(tab, "X")
+    window.save_session_now()
+    assert window.save_tab(tab)
+    window.save_session_now()
+    assert session.claim_crashed() is None
+
+
+def test_opening_a_file_replaces_the_blank_tab(gtk, make_window, project):
+    window = make_window(project)
+    window.create_tab()
+    window.open_file(str(project / "a.txt"))
+    assert [d.is_untitled() for d in window.get_documents()] == [False]
+    typed = window.create_tab()
+    _type(typed, "x")
+    (project / "b.txt").write_text("b")
+    window.open_file(str(project / "b.txt"))
+    assert len(window.get_documents()) == 3

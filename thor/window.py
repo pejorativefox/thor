@@ -56,6 +56,7 @@ else:
             super().__init__(application=app, title="Thor")
             self._app = app
             self._initial_folder = initial_folder
+            self._close_confirmed = False
             self._destroyed = False
             self._tabs: list[ThorTab] = []  # always in notebook order
             self._closed_docs: list = []
@@ -193,14 +194,26 @@ else:
             if tab is None:
                 if not create and not location.query_exists(None):
                     return None
+                blank = self._blank_tab() if jump_to else None
                 tab = ThorTab()
                 tab.load_location(location)
                 self._add_tab(tab, jump_to=jump_to)
+                if blank is not None:
+                    self.close_tab(blank)
             elif jump_to:
                 self.set_active_tab(tab)
             if line_pos >= 0:
                 self._jump_to_line(tab, line_pos, col=col_pos)
             return tab
+
+        def _blank_tab(self):
+            """The lone empty tab a window starts with, which a file replaces."""
+            if len(self._tabs) != 1:
+                return None
+            document = self._tabs[0].get_document()
+            blank = (document.is_untitled() and not document.get_modified()
+                     and not document.text())
+            return self._tabs[0] if blank else None
 
         def set_active_tab(self, tab) -> None:
             page = self._notebook.page_num(tab)

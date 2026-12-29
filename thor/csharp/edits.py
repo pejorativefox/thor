@@ -12,7 +12,6 @@ import os
 from .common import (
     Gtk,
     buffer_text,
-    doc_path,
     intel,
     roslyn_mod,
 )
@@ -116,9 +115,25 @@ class EditsMixin:
                         "message": diag.message,
                     }
                 )
-        params = intel.position_params(path, line, char)
-        params["context"] = {"diagnostics": diags_raw}
+        params = {
+            "textDocument": {"uri": uri},
+            "range": self._selected_range(path, line, char),
+            "context": {"diagnostics": diags_raw},
+        }
+        self._flush_completion_doc(path)  # the server must see the current text
         self.roslyn.request("textDocument/codeAction", params, lambda m: self._on_code_actions(path, m))
+
+    def _selected_range(self, path: str, line: int, char: int) -> dict:
+        """The selection as an LSP range, or the empty range at the cursor."""
+        position = {"line": line, "character": char}
+        doc = self._find_doc(path)
+        if doc is None or not doc.get_has_selection():
+            return {"start": position, "end": position}
+        text = buffer_text(doc)
+        ends = [intel.offset_to_position(text, it.get_offset())
+                for it in doc.get_selection_bounds()]
+        return {key: {"line": at[0], "character": at[1]}
+                for key, at in zip(("start", "end"), ends)}
 
     def _on_code_actions(self, path: str, message: dict) -> None:
         actions = intel.parse_code_actions(message)
@@ -178,61 +193,47 @@ class EditsMixin:
         else:
             self.output.set_status("Command applied.")
 
-    def _apply_workspace_edit(self, edit: dict) -> None:
-        texts: dict[str, str] = {}
+    def _apply_workspace_edit(self, edit: dict) -> bool:
+        """Apply an edit from the server, all of it or nothing.
+
+        Files that aren't open get a tab, so every change can be reviewed,
+        undone and saved like the user's own.
+        """
+        created, edited, unsupported = intel.workspace_edit_targets(edit)
+        if unsupported:
+            return self._edit_failed(f"this change needs to {unsupported[0]} a file")
+        documents = {}
         try:
-            for doc in self.window.get_documents():
-                p = doc_path(doc)
-                if p:
-                    texts[roslyn_mod.file_uri(p)] = buffer_text(doc)
-        except Exception as e:
-            logger.debug(f"workspace edit doc scan failed: {e!r}")
-        ops_by_uri = intel.workspace_edit_to_ops(edit, texts)
-        applied = 0
-        for uri, ops in ops_by_uri.items():
-            if not ops:
-                continue
-            fpath = intel.uri_to_path(uri)
-            doc = self._find_doc(fpath)
-            try:
-                if doc is not None:
-                    current = buffer_text(doc)
-                    ops = self._verified_ops(ops, len(current), f"workspace-edit {fpath}")
-                    if not ops:
-                        logger.debug(f"workspace edit: all ops stale for {fpath}")
-                        continue
-                    doc.begin_user_action()
-                    for op in ops:
-                        start = doc.get_iter_at_offset(max(0, op.start))
-                        end = doc.get_iter_at_offset(max(0, op.end))
-                        doc.delete(start, end)
-                        doc.insert(doc.get_iter_at_offset(max(0, op.start)), op.new_text)
-                    doc.end_user_action()
-                    applied += 1
-                elif fpath and os.path.isfile(fpath):
-                    with open(fpath, "r", encoding="utf-8") as f:
-                        current = f.read()
-                    ops = self._verified_ops(ops, len(current), f"workspace-edit {fpath}")
-                    if not ops:
-                        logger.debug(f"workspace edit: all ops stale for {fpath}")
-                        continue
-                    new_text = intel.apply_ops_to_text(current, ops)
-                    with open(fpath, "w", encoding="utf-8") as f:
-                        f.write(new_text)
-                    applied += 1
-            except OSError as e:
-                logger.debug(f"workspace edit file failed for {fpath}: {e!r}")
-                try:
-                    if doc is not None:
-                        doc.end_user_action()
-                except Exception as ce:
-                    logger.debug(f"workspace edit cleanup failed: {ce!r}")
-            except Exception as e:
-                logger.debug(f"workspace edit apply failed for {fpath}: {e!r}")
-                try:
-                    if doc is not None:
-                        doc.end_user_action()
-                except Exception as ce:
-                    logger.debug(f"workspace edit cleanup failed: {ce!r}")
+            for uri in created:
+                path = intel.uri_to_path(uri)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "x"):  # never replaces an existing file
+                    pass
+        except OSError as e:
+            return self._edit_failed(f"cannot create {e.filename}: {e.strerror}")
+        for uri in edited:
+            path = intel.uri_to_path(uri)
+            document = self._find_doc(path)
+            if document is None:
+                if not os.path.isfile(path):
+                    return self._edit_failed(f"{path} does not exist")
+                document = self.window.open_file(path, jump_to=False).get_document()
+            if document.load_error is not None:
+                return self._edit_failed(f"{path} cannot be edited")
+            documents[uri] = document
+        texts = {uri: buffer_text(document) for uri, document in documents.items()}
+        changed = 0
+        for uri, ops in intel.workspace_edit_to_ops(edit, texts).items():
+            ops = self._verified_ops(ops, len(texts[uri]), f"workspace-edit {uri}")
+            if ops:
+                documents[uri].replace_ranges([(op.start, op.end, op.new_text) for op in ops])
+                changed += 1
         if self.output is not None:
-            self.output.set_status(f"Applied edits to {applied} file(s).")
+            self.output.set_status(f"Changed {changed} file(s); not saved yet.")
+        return True
+
+    def _edit_failed(self, reason: str) -> bool:
+        logger.warning("edit not applied: %s", reason)
+        if self.output is not None:
+            self.output.set_status(f"Not applied: {reason}.")
+        return False

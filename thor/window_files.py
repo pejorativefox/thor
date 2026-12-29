@@ -11,6 +11,7 @@ from gi.repository import Gio, Gtk  # type: ignore
 from . import autoreload, settings
 from .document import TAB_NORMAL, TAB_SAVING
 from .fileio import FileSaveError
+from .project import session
 
 logger = logging.getLogger(__name__)
 
@@ -201,8 +202,12 @@ class WindowFilesMixin:
 
     def _confirm_close_window(self) -> bool:
         """True when the window may close."""
+        self._close_confirmed = self._ask_about_unsaved()
+        return self._close_confirmed
+
+    def _ask_about_unsaved(self) -> bool:
         # Back up first: what the dialog promises depends on it.
-        backed_up = self.save_session_now()
+        returns = self.save_session_now() and not session.is_loose(session.session_root(self))
         unsaved = self.get_unsaved_tabs()
         if not unsaved:
             return True
@@ -210,7 +215,7 @@ class WindowFilesMixin:
         if len(unsaved) > 5:
             names += f" and {len(unsaved) - 5} more"
         detail = ("Without saving, they stay unsaved and come back when you reopen this folder."
-                  if backed_up else "Changes you don’t save will be lost.")
+                  if returns else "Changes you don’t save will be lost.")
         count = "1 file" if len(unsaved) == 1 else f"{len(unsaved)} files"
         answer = self._ask(
             f"Save changes to {count} before closing?", f"{names}\n\n{detail}",

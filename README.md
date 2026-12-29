@@ -41,8 +41,7 @@ A standalone `GtkSourceView` editor that bakes modern comforts in-process (no li
 **Your files are safe**
 - Closing a tab or window with unsaved changes asks first. A failed save
   says why and keeps the tab open.
-- With a folder open, unsaved edits are backed up every few seconds and come
-  back after a crash. Windows without a folder have no such backup.
+- Unsaved edits are backed up every few seconds and come back after a crash.
 - Encoding, line endings, permissions and symlinks are kept as they were.
   Binary files and files over 20 MB are not opened for editing.
 
