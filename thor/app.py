@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import subprocess
 import sys
 
@@ -26,123 +25,13 @@ except Exception:  # headless
     ThorWindow = None  # type: ignore
 
 
+from .targets import (  # noqa: E402
+    _argv_has_path_arg,
+    _resolve_initial_target,  # noqa: F401  (part of this module's API)
+    _resolve_initial_target_with_lines,
+)
+
 APP_ID = "dev.thor.Editor"
-
-
-def _split_location_arg(arg: str) -> tuple[str, int | None, int | None]:
-    """Return (path_without_line, line_or_None, col_or_None) for file:line[:col] / file(line[,col]) forms."""
-    m = re.match(r"^(.*?)\((\d+)(?:[,:](\d+))?\)\s*$", arg)
-    if m:
-        try:
-            line = max(1, int(m.group(2)))
-            col = max(1, int(m.group(3))) if m.group(3) else None
-            return m.group(1).strip(), line, col
-        except (TypeError, ValueError):
-            return arg, None, None
-    m = re.match(r"^(.*?):(\d+)(?::(\d+))?\s*$", arg)
-    if m:
-        cand = m.group(1).strip()
-        if cand:
-            # Treat as line suffix when it looks like a path; avoids splitting
-            # option-like strings while still handling `file.cs:10`, `a/b:10:5`.
-            looks_like_path = os.path.exists(cand) or os.path.isfile(cand) or "." in os.path.basename(cand) or "/" in cand
-            # Accept either obvious path shape or any non-option cand — covers
-            # new files that don't exist yet.
-            if looks_like_path or not cand.startswith("-"):
-                try:
-                    line = max(1, int(m.group(2)))
-                    col = max(1, int(m.group(3))) if m.group(3) else None
-                    return cand, line, col
-                except (TypeError, ValueError):
-                    pass
-    return arg, None, None
-
-
-def _resolve_initial_target(args: list[str], cwd: str | None = None) -> tuple[str | None, list[str]]:
-    """First non-option arg is file/folder target; rest are extra files.
-
-    Returns (folder, files). For callers needing line numbers use
-    _resolve_initial_target_with_lines().
-    """
-    folder, files, _lines = _resolve_initial_target_with_lines(args, cwd=cwd)
-    return folder, files
-
-
-def _resolve_initial_target_with_lines(
-    args: list[str], cwd: str | None = None
-) -> tuple[str | None, list[str], dict[str, tuple[int, int | None]]]:
-    """Like _resolve_initial_target but also returns {abspath: (line, col)} for +N[:M] / file:line[:col]."""
-    folder: str | None = None
-    files: list[str] = []
-    file_locs: dict[str, tuple[int, int | None]] = {}
-    pending_loc: tuple[int, int | None] | None = None
-    for a in args[1:]:
-        if a in ("--help", "-h", "--version", "-v", "--new-window", "-n"):
-            continue
-        if a.startswith("+"):
-            parts = a[1:].split(":")
-            if parts[0].isdigit():
-                try:
-                    line = max(1, int(parts[0]))
-                    col = max(1, int(parts[1])) if len(parts) > 1 and parts[1].isdigit() else None
-                    pending_loc = (line, col)
-                except (TypeError, ValueError):
-                    pending_loc = None
-                continue
-        if a.startswith("-"):
-            continue
-        path_part, line_from_suffix, col_from_suffix = _split_location_arg(a)
-        if line_from_suffix is not None:
-            loc = (line_from_suffix, col_from_suffix)
-        else:
-            loc = pending_loc
-        pending_loc = None
-
-        if cwd and not os.path.isabs(os.path.expanduser(path_part)):
-            p = os.path.abspath(os.path.join(cwd, os.path.expanduser(path_part)))
-        else:
-            p = os.path.abspath(os.path.expanduser(path_part))
-
-        if loc is not None:
-            files.append(p)
-            file_locs[p] = loc
-        elif os.path.isdir(p) and folder is None:
-            folder = p
-        elif os.path.isfile(p) or os.path.exists(p):
-            files.append(p)
-        elif p.endswith(("/", "\\")):
-            if folder is None:
-                folder = p
-        elif os.path.splitext(p)[1]:
-            files.append(p)
-        elif folder is None:
-            folder = p
-        else:
-            files.append(p)
-    if folder is None and not files:
-        # default to cwd (like thor-code .)
-        folder = cwd or os.getcwd()
-    return folder, files, file_locs
-
-
-def _argv_has_path_arg(args: list[str]) -> bool:
-    """True when argv carries at least one file/folder target arg.
-
-    Skips help/version/new-window flags, other `-x` options, and lone
-    `+line` markers. A defaulted cwd folder (bare `thor`) yields False;
-    an explicit `thor .` yields True.
-    """
-    for a in args[1:]:
-        if a in ("--help", "-h", "--version", "-v", "--new-window", "-n"):
-            continue
-        if a.startswith("-"):
-            continue
-        if a.startswith("+"):
-            parts = a[1:].split(":")
-            if parts and parts[0] and parts[0].isdigit():
-                continue
-        return True
-    return False
 
 
 def _decide_window_action(
@@ -316,14 +205,9 @@ if Gtk is not None:
         @staticmethod
         def _spawn_argv(extra_args: list[str]) -> list[str]:
             """Argv for a detached child editor process."""
-            try:
-                pkg_dir = os.path.dirname(os.path.abspath(__file__))
-                repo_cli = os.path.join(os.path.dirname(pkg_dir), "thor-cli")
-                if os.path.isfile(repo_cli):
-                    return [sys.executable, repo_cli, *extra_args]
-            except Exception:
-                logger.debug("spawn argv repo probe failed", exc_info=True)
-            return ["thor", *extra_args]
+            from .cli import self_command
+
+            return [*self_command(), "--foreground", *extra_args]
 
         def _spawn_new_process(self, extra_args: list[str]) -> None:
             """Launch a fully isolated child editor process (no sharing)."""
@@ -829,6 +713,7 @@ else:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Run one editor window in this process; ``thor.cli`` is the command."""
     # Re-evaluate THOR_DEBUG at startup (env may be set after import).
     try:
         from .logging_config import setup_logging
@@ -838,21 +723,6 @@ def main(argv: list[str] | None = None) -> int:
         logger.debug("setup_logging failed", exc_info=True)
     if argv is None:
         argv = sys.argv
-    if any(a in ("--help", "-h") for a in argv[1:]):
-        print("Usage: thor [folder|file ...]  — GtkSourceView editor with built-in project browser, terminal, git gutter, C# support.")
-        print("       thor-code [folder]      — open folder (code . equivalent)")
-        print("       thor-open file:line     — open at location")
-        print("       thor --doctor           — check the installation")
-        return 0
-    if any(a in ("--version", "-v") for a in argv[1:]):
-        from . import __version__
-
-        print(f"Thor {__version__}")
-        return 0
-    if "--doctor" in argv[1:]:
-        from . import doctor
-
-        return doctor.main()
     if ThorWindow is None:
         from . import doctor
 
@@ -862,7 +732,7 @@ def main(argv: list[str] | None = None) -> int:
     # an already-live root focuses the owner via per-root IPC socket and
     # exits 0. --new-window bypasses the gate (intentional duplicate).
     # Bare `thor` (defaulted cwd) and file-only launches also gate via
-    # the resolved root / enclosing live root so `thor-open file` inside
+    # the resolved root / enclosing live root so `thor file` inside
     # a live project forwards instead of duplicating it.
     root_lock = None
     try:

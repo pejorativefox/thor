@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
-"""`python -m thor` entry."""
+"""``python -m thor``."""
 
-from .app import main
 import sys
 
+from .cli import main
+
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv))
+    sys.exit(main())

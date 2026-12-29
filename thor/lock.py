@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Per-root single-window locks — one process per folder.
 
-Each editor process owns at most one window. A second `thor-code <path>`
+Each editor process owns at most one window. A second `thor <path>`
 for an already-live root focuses the owner via the per-root IPC socket
 (see :mod:`thor.ipc`); only when delivery fails does the launcher exit 2
 (no shared memory, no DBus, no focus stealing by the toolkit itself):
