@@ -1,7 +1,6 @@
 """Unit tests for autoreload (headless, no GTK)."""
 
 import os
-import sys
 import tempfile
 import types
 
@@ -40,6 +39,16 @@ class FakeDoc:
         self._source_file = object() if source_file == "auto" else source_file
         self._lines = lines
         self.placed_cursor = []
+        self.loads = 0
+        self.load_failure = None
+
+    def load(self, _location, *, missing_ok=True):
+        self.loads += 1
+        if self.load_failure is not None:
+            raise self.load_failure
+
+    def to_bytes(self):
+        return self._text.encode("utf-8")
 
     def get_location(self):
         return self._location
@@ -183,55 +192,11 @@ def _fake_gio_new_for_path(path):
 FakeGio.File = types.SimpleNamespace(new_for_path=staticmethod(_fake_gio_new_for_path))
 
 
-class FakeGsFile:
-    def __init__(self):
-        self.location = None
-
-    def set_location(self, location):
-        self.location = location
-
-
-class FakeLoader:
-    created = []
-
-    def __init__(self, buffer, gfile):
-        self.buffer = buffer
-        self.gfile = gfile
-        self.async_calls = []
-        self.finish_result = True
-        self.finish_error = None
-
-    @classmethod
-    def new(cls, buffer, gfile):
-        inst = cls(buffer, gfile)
-        cls.created.append(inst)
-        return inst
-
-    @classmethod
-    def reset(cls):
-        cls.created = []
-
-    def load_async(self, _prio, _canc, _prog, _prog_data, callback, user_data):
-        self.async_calls.append((callback, user_data))
-
-    def load_finish(self, _result):
-        if self.finish_error is not None:
-            raise self.finish_error
-        return self.finish_result
-
-
-FakeGtkSource = types.SimpleNamespace(
-    File=types.SimpleNamespace(new=staticmethod(FakeGsFile)),
-    FileLoader=FakeLoader,
-)
-
-
 def _mgr():
     mgr = ar.AutoReloadManager.__new__(ar.AutoReloadManager)
     mgr._signal_ids = []
     mgr._monitors = {}
     mgr._pending = {}
-    mgr._loading = set()
     return mgr
 
 
@@ -260,84 +225,43 @@ def test_should_reload_skips_untitled_doc():
     assert ar.should_reload(FakeDoc(location=None)) is False
 
 
-def test_maybe_reload_clean_externally_modified_tab():
-    saved = _patched_module(GtkSource=FakeGtkSource)
-    FakeLoader.reset()
+def test_maybe_reload_clean_externally_modified_tab(tmp_path):
+    path = str(tmp_path / "F.cs")
+    _write(path, "on disk")
+    doc = FakeDoc(location=path, line=41, text="buffer")
+    window = FakeWindow(docs=[doc])
+    assert _mgr()._maybe_reload(FakeTab(doc, state=13), window) is True
+    assert doc.loads == 1
+    assert doc.placed_cursor == [41]
+
+
+def test_failed_reload_keeps_buffer_and_cursor(tmp_path):
+    path = str(tmp_path / "F.cs")
+    _write(path, "on disk")
+    doc = FakeDoc(location=path, text="buffer")
+    doc.load_failure = ar.fileio.FileLoadError("gone")
+    assert _mgr()._check_and_reload(FakeWindow(docs=[doc]), doc, "test") is False
+    assert doc.placed_cursor == []
+
+
+def test_dirty_doc_only_conflicts_when_the_file_changed(tmp_path):
+    path = str(tmp_path / "F.cs")
+    _write(path, "original")
+    doc = FakeDoc(modified=True, location=path, text="edited")
+    window = FakeWindow(docs=[doc])
+    ar._baselines[path] = ar._file_mtime(path)
+    mgr = _mgr()
     try:
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "F.cs")
-            _write(path, "on disk")
-            doc = FakeDoc(modified=False, location=path, line=41, text="buffer")
-            window = FakeWindow(docs=[doc])
-            mgr = _mgr()
-            tab = FakeTab(doc, state=13)
-            assert mgr._maybe_reload(tab, window) is True
-            assert len(FakeLoader.created) == 1
-            loader = FakeLoader.created[0]
-            assert loader.buffer is doc
-            assert loader.gfile is doc.get_file()
-            assert len(loader.async_calls) == 1
-            callback, _ud = loader.async_calls[0]
-            callback(loader, object(), None)
-            assert doc.placed_cursor == [41]
+        mgr._check_and_reload(window, doc, "sweep")
+        assert ar.has_save_conflict(window, doc) is False
+        _write(path, "changed elsewhere")
+        os.utime(path, (1, 1))
+        mgr._check_and_reload(window, doc, "sweep")
+        assert ar.has_save_conflict(window, doc) is True
+        assert doc.loads == 0
     finally:
-        _restore_module(saved)
-
-
-def test_reload_uses_new_source_file_when_doc_has_none():
-    saved = _patched_module(GtkSource=FakeGtkSource)
-    FakeLoader.reset()
-    try:
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "F2.cs")
-            _write(path, "on disk")
-            doc = FakeDoc(modified=False, location=path, text="buffer",
-                          source_file=AttributeError("no file"))
-            window = FakeWindow(docs=[doc])
-            mgr = _mgr()
-            assert mgr._check_and_reload(window, doc, "test") is True
-            assert len(FakeLoader.created) == 1
-            assert FakeLoader.created[0].gfile.location.get_path() == path
-    finally:
-        _restore_module(saved)
-
-
-def test_reload_skips_second_load_while_in_flight():
-    saved = _patched_module(GtkSource=FakeGtkSource)
-    FakeLoader.reset()
-    try:
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "F3.cs")
-            _write(path, "on disk")
-            doc = FakeDoc(modified=False, location=path, text="buffer")
-            window = FakeWindow(docs=[doc])
-            mgr = _mgr()
-            assert mgr._check_and_reload(window, doc, "test") is True
-            assert mgr._check_and_reload(window, doc, "test") is False
-            assert len(FakeLoader.created) == 1
-    finally:
-        _restore_module(saved)
-
-
-def test_reload_failure_restores_cursor_and_clears_loading():
-    saved = _patched_module(GtkSource=FakeGtkSource)
-    FakeLoader.reset()
-    try:
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "F4.cs")
-            _write(path, "on disk")
-            doc = FakeDoc(modified=False, location=path, text="buffer")
-            window = FakeWindow(docs=[doc])
-            mgr = _mgr()
-            assert mgr._check_and_reload(window, doc, "test") is True
-            loader = FakeLoader.created[0]
-            loader.finish_result = False
-            callback, _ud = loader.async_calls[0]
-            callback(loader, object(), None)
-            assert doc.placed_cursor == []
-            assert mgr._loading == set()
-    finally:
-        _restore_module(saved)
+        ar._baselines.pop(path, None)
+        ar._conflicts.discard(path)
 
 
 def test_maybe_reload_skips_modified_doc():
@@ -397,39 +321,23 @@ def test_file_differs_detects_changes():
         assert ar.file_differs(FakeDoc(text="x"), os.path.join(tmp, "Missing.cs")) is None
 
 
-def test_check_and_reload_only_when_content_differs():
-    saved = _patched_module(GtkSource=FakeGtkSource)
-    FakeLoader.reset()
-    try:
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "B.cs")
-            _write(path, "on disk")
-            window = FakeWindow()
-            mgr = _mgr()
-            changed = FakeDoc(modified=False, location=path, text="old buffer")
-            assert mgr._check_and_reload(window, changed, "test") is True
-            assert len(FakeLoader.created) == 1
-            same = FakeDoc(modified=False, location=path, text="on disk")
-            assert mgr._check_and_reload(window, same, "test") is False
-            assert len(FakeLoader.created) == 1
-            dirty = FakeDoc(modified=True, location=path, text="old buffer")
-            assert mgr._check_and_reload(window, dirty, "test") is False
-            assert len(FakeLoader.created) == 1
-    finally:
-        _restore_module(saved)
+def test_check_and_reload_only_when_content_differs(tmp_path):
+    path = str(tmp_path / "B.cs")
+    _write(path, "on disk")
+    window, mgr = FakeWindow(), _mgr()
+    changed = FakeDoc(location=path, text="old buffer")
+    same = FakeDoc(location=path, text="on disk")
+    assert mgr._check_and_reload(window, changed, "test") is True
+    ar._baselines.pop(path, None)
+    assert mgr._check_and_reload(window, same, "test") is False
+    assert (changed.loads, same.loads) == (1, 0)
+    ar._baselines.pop(path, None)
 
 
-def test_check_and_reload_skips_deleted_file():
-    saved = _patched_module(GtkSource=FakeGtkSource)
-    FakeLoader.reset()
-    try:
-        with tempfile.TemporaryDirectory() as tmp:
-            mgr = _mgr()
-            doc = FakeDoc(modified=False, location=os.path.join(tmp, "Gone.cs"), text="x")
-            assert mgr._check_and_reload(FakeWindow(), doc, "test") is False
-            assert FakeLoader.created == []
-    finally:
-        _restore_module(saved)
+def test_check_and_reload_skips_deleted_file(tmp_path):
+    doc = FakeDoc(location=str(tmp_path / "Gone.cs"), text="x")
+    assert _mgr()._check_and_reload(FakeWindow(), doc, "test") is False
+    assert doc.loads == 0
 
 
 def test_file_event_debounces_and_fires():
@@ -510,11 +418,11 @@ def test_sync_watches_without_gio_is_noop():
         _restore_module(saved)
 
 
-def test_file_differs_ignores_implicit_trailing_newline():
+def test_file_differs_is_exact_about_the_final_newline():
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "N.cs")
         _write(path, "one\ntwo\n")
-        assert ar.file_differs(FakeDoc(text="one\ntwo"), path) is False
+        assert ar.file_differs(FakeDoc(text="one\ntwo"), path) is True
         assert ar.file_differs(FakeDoc(text="one\ntwo\n"), path) is False
         assert ar.file_differs(FakeDoc(text="one\nTWO"), path) is True
         assert ar.file_differs(FakeDoc(text="x"), os.path.join(tmp, "Missing.cs")) is None

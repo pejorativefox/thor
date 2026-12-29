@@ -19,7 +19,6 @@ Headless-safe (stdlib only) so unit tests run without a display.
 
 from __future__ import annotations
 
-import heapq
 import html
 import os
 

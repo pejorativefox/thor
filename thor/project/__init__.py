@@ -7,7 +7,6 @@ logger = logging.getLogger(__name__)
 
 import os
 import subprocess
-import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -121,7 +120,6 @@ _GIT_RELEVANT_FILES = frozenset({"HEAD", "index", "packed-refs", "ORIG_HEAD", "F
 
 _GIT_NOISE_SUFFIXES = (".lock", ".tmp", ".swp", "~")
 
-from thor.util import is_save_completed, tab_state_name
 
 def _rel_within(path: str, base: str) -> str | None:
     """Relative path of `path` under `base`, or None when outside."""
@@ -1440,36 +1438,10 @@ else:
 # ---------------------------------------------------------------------------
 
 def _open_in_thor(window, path: str) -> None:
-    """Open file in Thor window from browser signal."""
-    if not path or Gio is None:
-        return
-    try:
-        loc = Gio.File.new_for_path(path)
-    except Exception:
-        return
-    try:
-        existing = None
-        try:
-            existing = window.get_tab_from_location(loc)
-        except Exception:
-            existing = None
-        if existing is not None:
-            try:
-                window.set_active_tab(existing)
-            except Exception:
-                logger.debug("open tab activate failed", exc_info=True)
-        else:
-            try:
-                window.create_tab_from_location(loc, None, 0, True, True)
-            except TypeError:
-                try:
-                    window.create_tab_from_location(loc, create=True, jump_to=True)
-                except Exception:
-                    logger.debug("open tab fallback create failed", exc_info=True)
-            except Exception:
-                logger.debug("open tab create failed", exc_info=True)
-    except Exception as e:
-        logger.debug(f"open file failed for {path}: {e!r}")
+    """Open a file picked in the browser."""
+    if path and Gio is not None:
+        window.create_tab_from_location(Gio.File.new_for_path(path))
+
 
 def attach(window, initial_folder: str | None = None) -> object | None:
     """Attach ProjectBrowser to a ThorWindow.

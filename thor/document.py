@@ -1,307 +1,274 @@
 # -*- coding: utf-8 -*-
-"""ThorDocument / ThorView / ThorTab — document/view/tab."""
+"""ThorDocument / ThorView / ThorTab — document, view and tab.
+
+File handling lives in :class:`DocumentIO`, shared by the real GTK buffer
+and the display-less stand-in used by headless tests, so both load and
+save through exactly the same code (``thor.fileio``).
+"""
 
 from __future__ import annotations
 
-import errno
 import logging
 import os
-import tempfile
+import re
+from dataclasses import replace
+
+from . import fileio
+from .fileio import FileLoadError, FileSaveError, TextFormat
 
 logger = logging.getLogger(__name__)
-
 
 try:
     import gi
 
     gi.require_version("Gtk", "3.0")
     gi.require_version("GtkSource", "4")
-    from gi.repository import GObject, Gtk, Gio, GtkSource  # type: ignore
-except Exception:  # headless
-    GObject = Gtk = Gio = GtkSource = None  # type: ignore
+    from gi.repository import Gio, GLib, Gtk, GtkSource  # type: ignore
+except (ImportError, ValueError):  # headless
+    Gio = GLib = Gtk = GtkSource = None  # type: ignore
+
+#: What Gio raises; an empty tuple catches nothing when headless.
+_GioError = GLib.Error if GLib is not None else ()
+
+TAB_NORMAL = 0
+TAB_SAVING = 3
+
+_NEWLINE = re.compile(r"\r\n|\n|\r")
+_TRAILING = re.compile(r"[ \t]+(?=[\r\n]|\Z)")
+#: Above this many edits, replacing the whole text beats editing in place.
+_MAX_INLINE_EDITS = 2000
+
+
+class DocumentIO:
+    """Location, format and load/save for a text buffer.
+
+    Expects the buffer to provide ``get_bounds``, ``get_text``,
+    ``set_text`` and ``set_modified``.
+    """
+
+    def _init_io(self, location) -> None:
+        self._thor_location = location
+        self._thor_untouched = True
+        self.text_format = TextFormat()
+        #: Why the file could not be shown. While set, saving is refused:
+        #: the buffer does not hold the file's content.
+        self.load_error: str | None = None
+        self.save_error: FileSaveError | None = None
+
+    # -- location -------------------------------------------------------
+    def get_location(self):
+        return self._thor_location
+
+    def set_location(self, location) -> None:
+        self._thor_location = location
+
+    def get_path(self) -> str | None:
+        """Local path, or None for untitled and remote documents."""
+        return self._thor_location.get_path() if self._thor_location is not None else None
+
+    def get_short_name_for_display(self) -> str:
+        if self._thor_location is None:
+            return "Untitled"
+        return self._thor_location.get_basename() or "Untitled"
+
+    def is_untitled(self) -> bool:
+        return self._thor_location is None
+
+    def is_untouched(self) -> bool:
+        return self._thor_untouched
+
+    # -- content --------------------------------------------------------
+    def text(self) -> str:
+        start, end = self.get_bounds()
+        return self.get_text(start, end, True)
+
+    def to_bytes(self) -> bytes:
+        """The bytes a save would write. Raises ``EncodingSaveError``."""
+        return fileio.encode_text(self.text(), self.text_format)
+
+    def load(self, location, *, missing_ok: bool = True) -> None:
+        """Replace the buffer with the file's content.
+
+        Raises :class:`FileLoadError` and leaves the buffer alone when the
+        file can't be read faithfully.
+        """
+        path = location.get_path()
+        if path:
+            if not missing_ok and not os.path.exists(path):
+                raise FileLoadError("The file no longer exists.")
+            text, text_format = fileio.read_text(path)
+        else:
+            text, text_format = self._load_remote(location)
+        self._replace_text(text)
+        self.text_format = text_format
+        self.load_error = None
+        self.set_modified(False)
+        self._thor_untouched = False
+
+    @staticmethod
+    def _load_remote(location) -> tuple[str, TextFormat]:
+        try:
+            info = location.query_info("standard::size", Gio.FileQueryInfoFlags.NONE, None)
+            if info.get_size() > fileio.MAX_LOAD_BYTES:
+                raise FileLoadError(fileio.too_large_message(info.get_size()))
+            _ok, data, _etag = location.load_contents(None)
+        except _GioError as e:
+            if e.matches(Gio.io_error_quark(), Gio.IOErrorEnum.NOT_FOUND):
+                return "", TextFormat()
+            raise FileLoadError(e.message) from e
+        return fileio.decode_text(bytes(data))
+
+    def _replace_text(self, text: str) -> None:
+        self.set_text(text)
+
+    def replace_ranges(self, edits: list[tuple[int, int, str]]) -> None:
+        """Apply non-overlapping ``(start, end, new text)`` edits (undoable)."""
+        text = self.text()
+        for start, end, new in sorted(edits, reverse=True):
+            text = text[:start] + new + text[end:]
+        self.set_text(text)
+
+    def convert_newlines(self, newline: str) -> None:
+        """Use *newline* for every line, now and on save."""
+        edits = [(m.start(), m.end(), newline)
+                 for m in _NEWLINE.finditer(self.text()) if m[0] != newline]
+        if edits:
+            self.replace_ranges(edits)
+        elif self.text_format.newline != newline:
+            self.set_modified(True)
+        self.text_format = replace(self.text_format, newline=newline)
+
+    def set_encoding(self, encoding: str) -> None:
+        """Encoding for the next save, without a byte order mark."""
+        if (self.text_format.encoding, self.text_format.bom) != (encoding, b""):
+            self.text_format = replace(self.text_format, encoding=encoding, bom=b"")
+            self.set_modified(True)
+
+    def apply_save_options(self, options: dict) -> None:
+        """Whitespace and line-ending rules from settings / EditorConfig."""
+        if options.get("newline"):
+            self.convert_newlines(options["newline"])
+        if options.get("trim_trailing_whitespace"):
+            edits = [(m.start(), m.end(), "") for m in _TRAILING.finditer(self.text())]
+            if edits:
+                self.replace_ranges(edits)
+        if options.get("insert_final_newline"):
+            text = self.text()
+            if text and not text.endswith(("\n", "\r")):
+                self.replace_ranges([(len(text), len(text), self.text_format.newline)])
+
+    def save_to(self, location) -> None:
+        """Write to *location*; it becomes the document's location on success.
+
+        Raises :class:`FileSaveError`, with neither file nor document changed.
+        """
+        if self.load_error is not None:
+            raise FileSaveError("The file was never loaded, so saving would destroy its content.")
+        path = location.get_path()
+        if path:
+            fileio.write_text(path, self.text(), self.text_format)
+        else:
+            try:
+                location.replace_contents(
+                    self.to_bytes(), None, False, Gio.FileCreateFlags.NONE, None)
+            except _GioError as e:
+                raise FileSaveError(e.message) from e
+        self.set_location(location)
+        self.set_modified(False)
+        self._thor_untouched = False
+
+    def save(self) -> bool:
+        """Save in place. On failure returns False and sets ``save_error``."""
+        self.save_error = None
+        if self._thor_location is None:
+            return False
+        try:
+            self.save_to(self._thor_location)
+        except FileSaveError as e:
+            logger.warning("save failed for %r: %s", self.get_path(), e)
+            self.save_error = e
+            return False
+        return True
+
 
 # ---------------------------------------------------------------------------
-# Document — GtkSource.Buffer subclass with ThorDocument API
+# Document
 # ---------------------------------------------------------------------------
 if GtkSource is not None:
 
-    class ThorDocument(GtkSource.Buffer):  # type: ignore[misc]
+    class ThorDocument(DocumentIO, GtkSource.Buffer):  # type: ignore[misc]
         __gtype_name__ = "ThorDocument"
 
-        def __init__(self, location: Gio.File | None = None) -> None:  # type: ignore[name-defined]
+        def __init__(self, location=None) -> None:
             super().__init__()
-            self._thor_location: Gio.File | None = location  # type: ignore[assignment]
             self._thor_file = GtkSource.File()
+            self._init_io(location)
             if location is not None:
-                try:
-                    self._thor_file.set_location(location)  # type: ignore[attr-defined]
-                except Exception:
-                    logger.debug("ThorDocument init: set_location failed", exc_info=True)
-            self._thor_untouched = True
+                self._thor_file.set_location(location)
+            # The buffer holds every newline of the file explicitly.
+            self.set_implicit_trailing_newline(False)
 
-        # ThorDocument API used by features
-        def get_location(self):  # type: ignore[override]
-            return self._thor_location
+        def set_location(self, location) -> None:
+            super().set_location(location)
+            self._thor_file.set_location(location)
 
-        def set_location(self, loc):  # type: ignore[override]
-            self._thor_location = loc
-            try:
-                self._thor_file.set_location(loc)  # type: ignore[attr-defined]
-            except Exception:
-                logger.debug("set_location failed", exc_info=True)
-
-        def get_file(self):  # type: ignore[override]
+        def get_file(self):
             return self._thor_file
 
-        def get_uri_for_display(self) -> str | None:
-            loc = self._thor_location
-            if loc is None:
-                return None
-            try:
-                return loc.get_uri()
-            except Exception:
-                logger.debug("get_uri_for_display failed", exc_info=True)
-                return None
-
-        def get_short_name_for_display(self) -> str:
-            loc = self._thor_location
-            if loc is not None:
-                try:
-                    return loc.get_basename() or "Untitled"
-                except Exception:
-                    logger.debug("get_short_name_for_display failed", exc_info=True)
-            return "Untitled"
-
-        def is_untitled(self) -> bool:
-            return self._thor_location is None
-
-        def is_untouched(self) -> bool:
-            return bool(getattr(self, "_thor_untouched", True))
-
-        def is_local(self) -> bool:
-            loc = self._thor_location
-            if loc is None:
-                return False
-            try:
-                return loc.is_native()
-            except Exception:
-                logger.debug("is_local query failed", exc_info=True)
-                return True
-
-        def get_deleted(self) -> bool:
-            loc = self._thor_location
-            if loc is None:
-                return False
-            try:
-                return not loc.query_exists(None)
-            except Exception:
-                logger.debug("get_deleted query failed", exc_info=True)
-                return False
-
-        def get_readonly(self) -> bool:
-            loc = self._thor_location
-            if loc is None:
-                return False
-            try:
-                info = loc.query_info("access::read-only", Gio.FileQueryInfoFlags.NONE, None)
-                return bool(info.get_attribute_boolean("access::read-only"))
-            except Exception:
-                logger.debug("get_readonly query failed", exc_info=True)
-                return False
-
-        def goto_line(self, line: int) -> bool:
-            try:
-                count = self.get_line_count()
-                clamped = min(max(0, line), max(0, count - 1))
-                if clamped != line:
-                    logger.debug("goto_line %d out of range (0..%d), clamped", line, max(0, count - 1))
-                it = self.get_iter_at_line(clamped)
-                self.place_cursor(it)
-                return True
-            except Exception:
-                logger.debug("goto_line failed", exc_info=True)
-                return False
-
-        def goto_line_offset(self, line: int, offset: int) -> bool:
-            try:
-                count = self.get_line_count()
-                clamped = min(max(0, line), max(0, count - 1))
-                if clamped != line:
-                    logger.debug("goto_line_offset %d out of range (0..%d), clamped", line, max(0, count - 1))
-                it = self.get_iter_at_line_offset(clamped, max(0, offset))
-                self.place_cursor(it)
-                return True
-            except Exception:
-                logger.debug("goto_line_offset failed", exc_info=True)
-                return False
-
-        def get_language(self):  # type: ignore[override]
-            try:
-                return super().get_language()
-            except Exception:
-                return None
-
-        def save(self) -> bool:
-            loc = self._thor_location
-            if loc is None:
-                return False
-            try:
-                start, end = self.get_bounds()
-                text = self.get_text(start, end, True)
-            except Exception:
-                logger.warning("save aborted: get_text failed", exc_info=True)
-                return False
-            try:
-                path = loc.get_path()  # type: ignore[union-attr]
-            except Exception:
-                logger.debug("save: get_path failed", exc_info=True)
-                path = None
-            try:
-                if path:
-                    try:
-                        st_mode = os.stat(path).st_mode & 0o777
-                    except OSError:
-                        st_mode = None
-                    dir_name = os.path.dirname(path) or "."
-                    fd, tmp = tempfile.mkstemp(dir=dir_name)
-                    try:
-                        if st_mode is not None:
-                            try:
-                                os.fchmod(fd, st_mode)
-                            except OSError:
-                                logger.debug("save: fchmod failed for %s", path, exc_info=True)
-                        with os.fdopen(fd, "w", encoding="utf-8") as f:
-                            f.write(text)
-                            f.flush()
-                            try:
-                                os.fsync(f.fileno())
-                            except OSError:
-                                logger.debug("save: fsync failed for %s", path, exc_info=True)
-                        os.replace(tmp, path)
-                        try:
-                            dir_fd = os.open(dir_name, os.O_RDONLY)
-                        except OSError:
-                            dir_fd = None
-                        if dir_fd is not None:
-                            try:
-                                os.fsync(dir_fd)
-                            except OSError:
-                                logger.debug("save: dir fsync failed for %s", dir_name, exc_info=True)
-                            finally:
-                                os.close(dir_fd)
-                    except Exception:
-                        try:
-                            os.unlink(tmp)
-                        except OSError:
-                            logger.debug("save: tmp unlink failed for %s", tmp, exc_info=True)
-                        raise
-                else:
-                    # Gio fallback (e.g. remote)
-                    try:
-                        loc.replace_contents(text.encode("utf-8"), None, False, Gio.FileCreateFlags.NONE, None)  # type: ignore[attr-defined, union-attr]
-                    except Exception as e:
-                        err = getattr(e, "errno", None)
-                        logger.warning("save failed (remote %r): %r (errno=%r)", loc, e, err)
-                        return False
-                try:
-                    self.set_modified(False)
-                except Exception:
-                    logger.debug("save: set_modified failed", exc_info=True)
-                self._thor_untouched = False
-                return True
-            except Exception as e:
-                err = getattr(e, "errno", None) or (e.errno if isinstance(e, OSError) else None)
-                logger.warning("save failed for %r: %r (errno=%r)", path, e, err)
-                return False
-
-        # track untouched flag
-        def set_text(self, text, *args, **kwargs):  # type: ignore[override]
-            super().set_text(text, *args, **kwargs)
+        def set_text(self, text, *args) -> None:  # type: ignore[override]
+            GtkSource.Buffer.set_text(self, text, *args)
             self._thor_untouched = False
+
+        def _replace_text(self, text: str) -> None:
+            self.begin_not_undoable_action()
+            try:
+                self.set_text(text)
+            finally:
+                self.end_not_undoable_action()
+            self.place_cursor(self.get_start_iter())  # set_text leaves it at the end
+
+        def replace_ranges(self, edits: list[tuple[int, int, str]]) -> None:
+            cursor = self.get_iter_at_mark(self.get_insert())
+            line, column = cursor.get_line(), cursor.get_line_offset()
+            self.begin_user_action()
+            try:
+                if len(edits) > _MAX_INLINE_EDITS:
+                    parts, position, text = [], 0, self.text()
+                    for start, end, new in sorted(edits):
+                        parts += [text[position:start], new]
+                        position = end
+                    self.set_text("".join(parts) + text[position:])
+                    self.goto_line(line, column)
+                    return
+                for start, end, new in sorted(edits, reverse=True):
+                    self.delete(self.get_iter_at_offset(start), self.get_iter_at_offset(end))
+                    if new:
+                        self.insert(self.get_iter_at_offset(start), new)
+            finally:
+                self.end_user_action()
+
+        def goto_line(self, line: int, column: int = 0) -> None:
+            """Move the cursor to a 0-based position, clamped to the document."""
+            last = self.get_line_count() - 1
+            position = self.get_iter_at_line(min(max(0, line), last))
+            length = position.copy()
+            if not length.ends_line():
+                length.forward_to_line_end()
+            position.forward_chars(min(max(0, column), length.get_line_offset()))
+            self.place_cursor(position)
 
 else:
 
-    class ThorDocument:  # type: ignore[no-redef]
+    class ThorDocument(DocumentIO):  # type: ignore[no-redef]
+        """Display-less stand-in with a plain string buffer."""
+
         def __init__(self, location=None):
-            self._thor_location = location
             self._text = ""
-            self._thor_untouched = True
             self._modified = False
-
-        def get_location(self):
-            return self._thor_location
-
-        def set_location(self, loc):
-            self._thor_location = loc
+            self._init_io(location)
 
         def get_file(self):
-            class _F:
-                def get_location(self_inner):
-                    return self._thor_location
-
-            return _F()
-
-        def get_uri_for_display(self):
-            loc = self._thor_location
-            if loc is None:
-                return None
-            try:
-                return loc.get_uri() if hasattr(loc, "get_uri") else None  # type: ignore[union-attr]
-            except Exception:
-                logger.debug("get_uri_for_display failed", exc_info=True)
-                return None
-
-        def get_short_name_for_display(self):
-            loc = self._thor_location
-            if loc is not None:
-                try:
-                    return loc.get_basename() or "Untitled"  # type: ignore[union-attr]
-                except Exception:
-                    logger.debug("get_short_name_for_display failed", exc_info=True)
-            return "Untitled"
-
-        def is_untitled(self):
-            return self._thor_location is None
-
-        def is_untouched(self):
-            return bool(self._thor_untouched)
-
-        def is_local(self):
-            loc = self._thor_location
-            if loc is None:
-                return False
-            try:
-                return bool(loc.is_native()) if hasattr(loc, "is_native") else True  # type: ignore[union-attr]
-            except Exception:
-                logger.debug("is_local query failed", exc_info=True)
-                return True
-
-        def get_deleted(self) -> bool:
-            loc = self._thor_location
-            if loc is None:
-                return False
-            try:
-                if hasattr(loc, "query_exists"):
-                    return not loc.query_exists(None)
-                path = loc.get_path() if hasattr(loc, "get_path") else None
-                return bool(path) and not os.path.exists(path)
-            except Exception:
-                logger.debug("get_deleted query failed", exc_info=True)
-                return False
-
-        def get_readonly(self) -> bool:
-            loc = self._thor_location
-            if loc is None:
-                return False
-            try:
-                if hasattr(loc, "query_info"):
-                    info = loc.query_info("access::read-only", 0, None)
-                    return bool(info.get_attribute_boolean("access::read-only"))
-                path = loc.get_path() if hasattr(loc, "get_path") else None
-                return bool(path) and os.path.exists(path) and not os.access(path, os.W_OK)
-            except Exception:
-                logger.debug("get_readonly query failed", exc_info=True)
-                return False
+            return self
 
         def get_language(self):
             return None
@@ -309,124 +276,62 @@ else:
         def set_language(self, lang) -> None:
             pass
 
-        def goto_line(self, line: int) -> bool:
-            return False
-
-        def goto_line_offset(self, line: int, offset: int) -> bool:
-            return False
-
         def get_bounds(self):
             return (None, None)
 
-        def get_text(self, *a, **kw):
+        def get_text(self, *_args):
             return self._text
 
-        def set_text(self, t, *a, **kw):
-            self._text = t
+        def set_text(self, text, *_args) -> None:
+            self._text = text
             self._thor_untouched = False
             self._modified = True
 
-        def get_modified(self):
-            return bool(self._modified)
+        def get_modified(self) -> bool:
+            return self._modified
 
-        def set_modified(self, v):
-            self._modified = bool(v)
+        def set_modified(self, modified) -> None:
+            self._modified = bool(modified)
 
-        def save(self) -> bool:
-            loc = self._thor_location
-            if loc is None:
-                return False
-            try:
-                path = loc.get_path() if hasattr(loc, "get_path") else None  # type: ignore[union-attr]
-            except Exception:
-                logger.debug("save: get_path failed", exc_info=True)
-                path = None
-            if not path:
-                logger.warning("save failed (remote %r): no local path in headless mode", loc)
-                return False
-            try:
-                try:
-                    st_mode = os.stat(path).st_mode & 0o777
-                except OSError:
-                    st_mode = None
-                dir_name = os.path.dirname(path) or "."
-                fd, tmp = tempfile.mkstemp(dir=dir_name)
-                try:
-                    if st_mode is not None:
-                        try:
-                            os.fchmod(fd, st_mode)
-                        except OSError:
-                            logger.debug("save: fchmod failed for %s", path, exc_info=True)
-                    with os.fdopen(fd, "w", encoding="utf-8") as f:
-                        f.write(self._text)
-                        f.flush()
-                        try:
-                            os.fsync(f.fileno())
-                        except OSError:
-                            logger.debug("save: fsync failed for %s", path, exc_info=True)
-                    os.replace(tmp, path)
-                    try:
-                        dir_fd = os.open(dir_name, os.O_RDONLY)
-                    except OSError:
-                        dir_fd = None
-                    if dir_fd is not None:
-                        try:
-                            os.fsync(dir_fd)
-                        except OSError:
-                            logger.debug("save: dir fsync failed for %s", dir_name, exc_info=True)
-                        finally:
-                            os.close(dir_fd)
-                except Exception:
-                    try:
-                        os.unlink(tmp)
-                    except OSError:
-                        logger.debug("save: tmp unlink failed for %s", tmp, exc_info=True)
-                    raise
-                self._modified = False
-                self._thor_untouched = False
-                return True
-            except Exception as e:
-                err = e.errno if isinstance(e, OSError) else getattr(e, "errno", None)
-                logger.warning("save failed for %r: %r (errno=%r)", path, e, err)
-                return False
+        def goto_line(self, line: int, column: int = 0) -> None:
+            pass
+
 
 # ---------------------------------------------------------------------------
-# View — thin GtkSource.View subclass
+# View
 # ---------------------------------------------------------------------------
-if GtkSource is not None and Gtk is not None:
+if GtkSource is not None:
 
     class ThorView(GtkSource.View):  # type: ignore[misc]
         __gtype_name__ = "ThorView"
 
         @classmethod
         def new_with_buffer(cls, buf: ThorDocument) -> "ThorView":  # type: ignore[override]
-            v = cls()
-            try:
-                v.set_buffer(buf)
-            except Exception:
-                logger.debug("new_with_buffer: set_buffer failed", exc_info=True)
-            # sane defaults — isolated so one failing setter keeps the rest
-            for _name, _arg in (
-                ("set_show_line_numbers", True),
-                ("set_highlight_current_line", True),
-                ("set_auto_indent", True),
-                ("set_indent_on_tab", True),
-                ("set_tab_width", 4),
-                ("set_insert_spaces_instead_of_tabs", True),
-                ("set_show_right_margin", False),
-                ("set_monospace", True),
-            ):
-                try:
-                    getattr(v, _name)(_arg)
-                except Exception:
-                    logger.debug("new_with_buffer: default %s failed", _name, exc_info=True)
-            try:
-                from .fonts import apply_to_view
+            from .fonts import apply_to_view
 
-                apply_to_view(v)
-            except Exception:
-                logger.debug("new_with_buffer: font apply failed", exc_info=True)
-            return v
+            view = cls()
+            view.set_buffer(buf)
+            view.set_auto_indent(True)
+            view.set_indent_on_tab(True)
+            view.set_monospace(True)
+            view.get_style_context().add_class("thor-editor")
+            view.apply_options({})
+            apply_to_view(view)
+            return view
+
+        def apply_options(self, options: dict) -> None:
+            """Apply ``Settings.editor_options()``; missing keys use defaults."""
+            from .settings import DEFAULTS
+
+            options = {**DEFAULTS["editor"], **options}
+            self.set_tab_width(options["tab_width"])
+            self.set_insert_spaces_instead_of_tabs(options["insert_spaces"])
+            self.set_show_line_numbers(options["line_numbers"])
+            self.set_highlight_current_line(options["highlight_current_line"])
+            margin = options["right_margin"]
+            if margin:
+                self.set_right_margin_position(margin)
+            self.set_show_right_margin(bool(margin))
 
 else:
 
@@ -438,243 +343,129 @@ else:
         def new_with_buffer(cls, buf):
             return cls()
 
-# ---------------------------------------------------------------------------
-# Tab — Gtk.Box containing scrolled ThorView + ThorDocument
-# ---------------------------------------------------------------------------
-if Gtk is not None and GtkSource is not None:
+        def apply_options(self, options: dict) -> None:
+            pass
 
-    class ThorTab(Gtk.Box):  # type: ignore[misc]
+
+# ---------------------------------------------------------------------------
+# Tab
+# ---------------------------------------------------------------------------
+class TabState:
+    """State and loading shared by the GTK tab and its headless stand-in."""
+
+    _state = TAB_NORMAL
+    def get_view(self):
+        return self._view
+
+    def get_document(self):
+        return self._document
+
+    def get_state(self) -> int:
+        return self._state
+
+    def set_state(self, state: int) -> None:
+        self._state = state
+
+    def save(self) -> bool:
+        return self._document.save()
+
+    def load_location(self, location) -> bool:
+        """Load a file. On failure the tab says why and can't be edited."""
+        doc = self._document
+        doc.set_location(location)
+        try:
+            doc.load(location)
+        except FileLoadError as e:
+            logger.warning("cannot open %r: %s", location.get_path(), e)
+            doc.load_error = str(e)
+            self._show_load_error(str(e))
+            return False
+        self._guess_language(location)
+        return True
+
+    def _show_load_error(self, message: str) -> None:
+        pass
+
+    def _guess_language(self, location) -> None:
+        pass
+
+
+if GtkSource is not None:
+
+    class ThorTab(TabState, Gtk.Box):  # type: ignore[misc]
+        """Message bar (when needed) above a scrolled editor view."""
+
         __gtype_name__ = "ThorTab"
 
-        def __init__(self, document: ThorDocument | None = None, location: Gio.File | None = None) -> None:
+        def __init__(self, document: ThorDocument | None = None, location=None) -> None:
             super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-            if document is None:
-                document = ThorDocument(location=location)
-            self._document = document
-            self._view = ThorView.new_with_buffer(document)
-            self._state = 0  # THOR_TAB_STATE_NORMAL
-            # Wrap view in scrolled window (avoid double-add critical: view may already be parented)
+            self._document = document or ThorDocument(location=location)
+            self._view = ThorView.new_with_buffer(self._document)
+            self._infobar = None
             self._scrolled = Gtk.ScrolledWindow()
             self._scrolled.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-            try:
-                if self._view.get_parent() is None and self._scrolled.get_child() is None:
-                    self._scrolled.add(self._view)
-                elif self._view.get_parent() is None:
-                    # Scrolled already has a child (should not happen) — remove first
-                    try:
-                        old = self._scrolled.get_child()
-                        if old is not None:
-                            self._scrolled.remove(old)
-                    except Exception:
-                        logger.debug("ThorTab: scrolled remove failed", exc_info=True)
-                    self._scrolled.add(self._view)
-            except Exception:
-                logger.debug("ThorTab: view parenting failed", exc_info=True)
-                try:
-                    # Fallback: ensure view is parented somewhere
-                    if self._view.get_parent() is None:
-                        self._scrolled.add(self._view)
-                except Exception:
-                    logger.debug("ThorTab: fallback parenting failed", exc_info=True)
-            self.pack_start(self._scrolled, True, True, 0)
-            # Track modified for title updates (id kept so window.close_tab can disconnect)
-            self._modified_changed_id = None
-            try:
-                self._modified_changed_id = self._document.connect("modified-changed", lambda *_: self._on_modified_changed())
-            except Exception:
-                logger.debug("ThorTab: modified-changed connect failed", exc_info=True)
+            self._scrolled.add(self._view)
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)  # room beside the scrollbar
+            row.pack_start(self._scrolled, True, True, 0)
+            self.pack_start(row, True, True, 0)
             self.show_all()
 
-        def get_view(self):
-            return self._view
+        def show_message(self, title: str, detail: str = "", *,
+                         error: bool = True, actions=()) -> None:
+            """Show a dismissible bar above the text, replacing any previous one.
 
-        def get_document(self):
-            return self._document
+            ``actions`` is a sequence of ``(label, callback)``.
+            """
+            self.clear_message()
+            bar = Gtk.InfoBar(
+                message_type=Gtk.MessageType.ERROR if error else Gtk.MessageType.WARNING)
+            bar.set_show_close_button(True)
+            label = Gtk.Label(xalign=0.0, wrap=True, selectable=True)
+            label.set_markup(
+                f"<b>{GLib.markup_escape_text(title)}</b>  {GLib.markup_escape_text(detail)}")
+            bar.get_content_area().add(label)
+            for index, (text, _callback) in enumerate(actions):
+                bar.add_button(text, index)
 
-        def get_state(self) -> int:
-            return self._state
+            def on_response(_bar, response: int) -> None:
+                self.clear_message()
+                if 0 <= response < len(actions):
+                    actions[response][1]()
 
-        def set_state(self, v: int) -> None:
-            self._state = v
+            bar.connect("response", on_response)
+            self._infobar = bar
+            self.pack_start(bar, False, False, 0)
+            self.reorder_child(bar, 0)
+            bar.show_all()
 
-        def get_auto_save_enabled(self) -> bool:
-            return False
+        def clear_message(self) -> None:
+            bar, self._infobar = self._infobar, None
+            if bar is not None:
+                bar.destroy()
 
-        def set_auto_save_enabled(self, v: bool) -> None:
-            pass
+        def get_message(self) -> str | None:
+            """Text of the visible message bar, or None."""
+            if self._infobar is None:
+                return None
+            return self._infobar.get_content_area().get_children()[0].get_text()
 
-        def get_auto_save_interval(self) -> int:
-            return 0
+        def _show_load_error(self, message: str) -> None:
+            self._view.set_editable(False)
+            name = self._document.get_short_name_for_display()
+            self.show_message(f"Can’t open {name}.", message)
 
-        def set_auto_save_interval(self, v: int) -> None:
-            pass
+        def _guess_language(self, location) -> None:
+            from .theme import language_manager
 
-        def set_info_bar(self, bar) -> None:
-            # Tabs can show infobar; Thor ignores
-            pass
-
-        def save(self) -> bool:
-            try:
-                return bool(self._document.save())  # type: ignore[attr-defined]
-            except Exception:
-                logger.debug("ThorTab.save failed", exc_info=True)
-                return False
-
-        def _on_modified_changed(self) -> None:
-            # placeholder — window will connect to update title
-            pass
-
-        def load_location(self, location: Gio.File) -> None:
-            """Synchronous guarded load (stays sync; skips truncation-safe huge files)."""
-            _MAX_LOAD_BYTES = 20 * 1024 * 1024
-            self._document._thor_location = location  # type: ignore[attr-defined]
-            try:
-                self._document._thor_file.set_location(location)  # type: ignore[attr-defined]
-            except Exception:
-                logger.debug("load_location: set_location failed", exc_info=True)
-            # Language from filename
-            try:
-                lm = GtkSource.LanguageManager.get_default()
-                lang = lm.guess_language(location.get_basename(), None)  # type: ignore[union-attr]
-                if lang is not None:
-                    self._document.set_language(lang)
-            except Exception:
-                logger.debug("load_location: guess_language failed", exc_info=True)
-            # Size guard — skip files over 20MB with a warning
-            try:
-                info = location.query_file_info("standard::size", Gio.FileQueryInfoFlags.NONE, None)  # type: ignore[attr-defined]
-                size = info.get_size()
-            except Exception:
-                size = None
-            if size is None:
-                try:
-                    p = location.get_path()
-                    size = os.path.getsize(p) if p else None
-                except Exception:
-                    logger.debug("load_location: size query failed", exc_info=True)
-                    size = None
-            if size is not None and size > _MAX_LOAD_BYTES:
-                logger.warning("load_location: skipping %r (%d bytes > 20MB)", location, size)
-                return
-            # Load bytes synchronously; on failure keep the existing buffer
-            # untouched (never wipe to "" + mark clean on a read error).
-            text = None
-            try:
-                ok, contents, etag = location.load_contents(None)  # type: ignore[attr-defined]
-                if ok and contents is not None:
-                    if len(contents) > _MAX_LOAD_BYTES:
-                        logger.warning("load_location: truncating %r to 20MB", location)
-                        text = contents[:_MAX_LOAD_BYTES].decode("utf-8", errors="replace")
-                    else:
-                        text = contents.decode("utf-8", errors="replace")
-            except Exception:
-                logger.debug("load_location: load_contents failed, trying direct read", exc_info=True)
-                try:
-                    path = location.get_path()
-                    with open(path, "r", encoding="utf-8", errors="replace") as f:  # type: ignore[arg-type]
-                        text = f.read(_MAX_LOAD_BYTES + 1)
-                    if len(text) > _MAX_LOAD_BYTES:
-                        logger.warning("load_location: truncating %r to 20MB", location)
-                        text = text[:_MAX_LOAD_BYTES]
-                except Exception:
-                    logger.warning("load_location: read failed for %r; keeping buffer", location, exc_info=True)
-                    return
-            if text is None:
-                logger.warning("load_location: read failed for %r; keeping buffer", location)
-                return
-            try:
-                self._document.begin_not_undoable_action()
-                self._document.set_text(text)
-                self._document.end_not_undoable_action()
-                self._document.set_modified(False)
-            except Exception:
-                logger.debug("load_location: set_text failed", exc_info=True)
-            self._document._thor_untouched = False  # type: ignore[attr-defined]
+            manager = language_manager()
+            language = manager.guess_language(location.get_basename(), None)
+            if language is not None and language.get_id() == "python":  # that is Python 2
+                language = manager.get_language("python3") or language
+            self._document.set_language(language)
 
 else:
 
-    class ThorTab:  # type: ignore[no-redef]
+    class ThorTab(TabState):  # type: ignore[no-redef]
         def __init__(self, document=None, location=None):
-            if document is None and location is not None:
-                try:
-                    document = ThorDocument(location=location)
-                except Exception:
-                    logger.debug("ThorTab init failed", exc_info=True)
-                    document = None
-            self._document = document
+            self._document = document or ThorDocument(location=location)
             self._view = None
-            self._state = 0
-            self._modified_changed_id = None
-
-        def get_view(self):
-            return self._view
-
-        def get_document(self):
-            return self._document
-
-        def get_state(self):
-            return getattr(self, '_state', 0)
-
-        def set_state(self, v):
-            self._state = v
-
-        def get_auto_save_enabled(self) -> bool:
-            return False
-
-        def set_auto_save_enabled(self, v: bool) -> None:
-            pass
-
-        def get_auto_save_interval(self) -> int:
-            return 0
-
-        def set_auto_save_interval(self, v: int) -> None:
-            pass
-
-        def save(self):
-            try:
-                return bool(self._document.save()) if self._document else False
-            except Exception:
-                logger.debug("ThorTab.save failed", exc_info=True)
-                return False
-
-        def set_info_bar(self, bar):
-            pass
-
-        def load_location(self, location) -> None:
-            _MAX_LOAD_BYTES = 20 * 1024 * 1024
-            try:
-                if self._document is not None:
-                    self._document._thor_location = location  # type: ignore[attr-defined]
-                    try:
-                        self._document._thor_file.set_location(location)  # type: ignore[attr-defined]
-                    except Exception:
-                        logger.debug("load_location: set_location failed", exc_info=True)
-                    try:
-                        path = location.get_path() if hasattr(location, "get_path") else None  # type: ignore[union-attr]
-                        if path and os.path.isfile(path):
-                            try:
-                                size = os.path.getsize(path)
-                            except OSError:
-                                size = None
-                            if size is not None and size > _MAX_LOAD_BYTES:
-                                logger.warning("load_location: skipping %r (%d bytes > 20MB)", path, size)
-                                txt = ""
-                            else:
-                                with open(path, "r", encoding="utf-8", errors="replace") as f:
-                                    txt = f.read(_MAX_LOAD_BYTES + 1)
-                                if len(txt) > _MAX_LOAD_BYTES:
-                                    logger.warning("load_location: truncating %r to 20MB", path)
-                                    txt = txt[:_MAX_LOAD_BYTES]
-                            self._document.set_text(txt)  # type: ignore[union-attr]
-                            try:
-                                self._document.set_modified(False)  # type: ignore[union-attr]
-                            except Exception:
-                                logger.debug("load_location: set_modified failed", exc_info=True)
-                    except Exception:
-                        logger.debug("load_location: read failed", exc_info=True)
-                    try:
-                        self._document._thor_untouched = False  # type: ignore[attr-defined]
-                    except Exception:
-                        logger.debug("load_location: untouched flag failed", exc_info=True)
-            except Exception:
-                logger.debug("load_location failed", exc_info=True)

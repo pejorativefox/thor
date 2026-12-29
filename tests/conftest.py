@@ -33,19 +33,37 @@ import pytest
 # This runs at conftest import time — before any test module imports thor —
 # so the file handler lands in a per-session sandbox instead. Restored and
 # removed when the session ends.
-_TEST_STATE_HOME = tempfile.mkdtemp(prefix="thor-test-state-")
-_SAVED_STATE_HOME = os.environ.get("XDG_STATE_HOME")
-os.environ["XDG_STATE_HOME"] = _TEST_STATE_HOME
+# Config and cache are redirected too: tests toggle settings and save
+# sessions, and must never touch the developer's own.
+_SANDBOX = tempfile.mkdtemp(prefix="thor-test-home-")
+_SAVED_ENV = {}
+for _name in ("CONFIG", "CACHE", "STATE"):
+    _key = f"XDG_{_name}_HOME"
+    _SAVED_ENV[_key] = os.environ.get(_key)
+    os.environ[_key] = os.path.join(_SANDBOX, _name.lower())
 
 
 @pytest.fixture(scope="session", autouse=True)
-def _restore_test_state_home():
+def _restore_test_home():
     yield
-    if _SAVED_STATE_HOME is None:
-        os.environ.pop("XDG_STATE_HOME", None)
-    else:
-        os.environ["XDG_STATE_HOME"] = _SAVED_STATE_HOME
-    shutil.rmtree(_TEST_STATE_HOME, ignore_errors=True)
+    for key, value in _SAVED_ENV.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+    shutil.rmtree(_SANDBOX, ignore_errors=True)
+
+
+def load_script(filename):
+    """Import an extension-less launcher script from the repo root."""
+    import importlib.machinery
+    import importlib.util
+
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), filename)
+    loader = importlib.machinery.SourceFileLoader(filename.replace("-", "_"), path)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
 
 
 def touch(path, content="x"):
@@ -142,6 +160,21 @@ def probe_gtk_source():
         return None
 
 
+@pytest.fixture
+def display():
+    """GTK 3 on a display, or skip: creating widgets without one crashes."""
+    try:
+        import gi
+
+        gi.require_version("Gtk", "3.0")
+        from gi.repository import Gtk
+    except (ImportError, ValueError):
+        pytest.skip("needs GTK 3")
+    result = Gtk.init_check()
+    if not (result[0] if isinstance(result, tuple) else result):
+        pytest.skip("needs a display")
+
+
 class FakeLocation:
     def __init__(self, path="/tmp/Foo.cs"):
         self._path = path
@@ -226,3 +259,77 @@ class FakeBuffer:
 _FakeDoc = FakeDoc
 _FakeWindow = FakeWindow
 _FakeBuffer = FakeBuffer
+
+
+@pytest.fixture
+def gtk():
+    """GTK 3 with GtkSourceView 4 on a display, or skip."""
+    found = probe_gtk_source()
+    if found is None:
+        if os.environ.get("THOR_REQUIRE_GUI"):  # CI: a skip would hide a broken setup
+            pytest.fail("GTK 3, GtkSourceView 4 or the display is missing")
+        pytest.skip("needs a display, GTK 3 and GtkSourceView 4")
+    return found[0]
+
+
+def pump(gtk, seconds=0.0):
+    """Run pending GTK events, for at least *seconds*."""
+    end = time.monotonic() + seconds
+    while True:
+        while gtk.events_pending():
+            gtk.main_iteration()
+        if time.monotonic() >= end:
+            return
+        time.sleep(0.01)
+
+
+def pump_until(gtk, condition, timeout=8.0):
+    end = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < end, "timed out"
+        pump(gtk, 0.02)
+
+
+@pytest.fixture
+def make_window(gtk, tmp_path, monkeypatch):
+    """Factory for windows on a project folder, with isolated settings.
+
+    ``window.answers`` scripts dialog replies and ``window.asked`` records
+    the questions; an unexpected question fails the test instead of hanging.
+    """
+    from thor import autoreload, find, fonts, keybinds, occurrences, search, statusbar, xdg
+    from thor.window import ThorWindow
+
+    config = tmp_path / "config"
+    config.mkdir()
+    monkeypatch.setattr(xdg, "state_path", lambda: str(config / "state.toml"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state-home"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache-home"))
+    fonts._CACHE.clear()
+    windows = []
+
+    def make(folder=None):
+        window = ThorWindow(gtk.Application(application_id="dev.thor.Test"),
+                            str(folder) if folder else None)
+        window.asked, window.answers = [], []
+
+        def ask(title, detail, _choices, default):
+            window.asked.append(f"{title} {detail}")
+            assert window.answers, f"unexpected question: {title}"
+            return window.answers.pop(0)
+
+        window._ask = ask
+        for feature in (find, search, statusbar, occurrences, autoreload, keybinds):
+            feature.attach(window)
+        window.present()
+        pump(gtk)
+        windows.append(window)
+        return window
+
+    yield make
+    for window in windows:
+        window.destroy()
+    pump(gtk)
+    fonts._CACHE.clear()
+    autoreload._baselines.clear()
+    autoreload._conflicts.clear()

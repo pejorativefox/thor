@@ -16,40 +16,20 @@ from __future__ import annotations
 import logging
 import os
 
+from .. import fileio
+
 logger = logging.getLogger(__name__)
 
 _RELOAD_DEBOUNCE_MS = 400
-_COMPARE_CAP_BYTES = 1024 * 1024
 
 try:
     import gi  # type: ignore
 
     gi.require_version("Gtk", "3.0")
-    try:
-        gi.require_version("GtkSource", "4")
-    except Exception as e:
-        logger.debug("GtkSource 4 unavailable: %r", e, exc_info=True)
-        try:
-            gi.require_version("GtkSource", "3.0")
-        except Exception as e2:
-            logger.debug("GtkSource 3 unavailable: %r", e2, exc_info=True)
-    from gi.repository import Gio, GLib  # type: ignore
-    try:
-        from gi.repository import Gtk  # type: ignore
-    except Exception as e:
-        logger.debug("Gtk import failed: %r", e, exc_info=True)
-        Gtk = None  # type: ignore[assignment]
-    try:
-        from gi.repository import GtkSource  # type: ignore
-    except Exception as e:
-        logger.debug("GtkSource import failed: %r", e, exc_info=True)
-        GtkSource = None  # type: ignore[assignment]
-except Exception as e:
-    logger.debug("GTK unavailable, autoreload headless: %r", e, exc_info=True)
-    Gio = None  # type: ignore[assignment]
-    GLib = None  # type: ignore[assignment]
-    Gtk = None  # type: ignore[assignment]
-    GtkSource = None  # type: ignore[assignment]
+    from gi.repository import Gio, GLib, Gtk  # type: ignore
+except (ImportError, ValueError):
+    logger.debug("GTK unavailable, autoreload headless", exc_info=True)
+    Gio = GLib = Gtk = None  # type: ignore[assignment]
 
 
 #: Tab state meaning "file changed on disk since load". Numeric because the
@@ -74,7 +54,7 @@ def doc_location(doc):
 
 def should_reload(doc) -> bool:
     """True when a doc may be reloaded without losing user edits."""
-    if doc_location(doc) is None:
+    if doc_location(doc) is None or getattr(doc, "load_error", None) is not None:
         return False
     try:
         if doc.get_modified():
@@ -274,6 +254,11 @@ def _file_mtime(path: str) -> float | None:
         return None
 
 
+def baseline_mtime(path: str) -> float | None:
+    """mtime of the on-disk version the open buffer is based on."""
+    return _baselines.get(path)
+
+
 def _ensure_baseline(path: str) -> None:
     if path in _baselines:
         return
@@ -466,21 +451,6 @@ def restore_position(window, doc, snapshot) -> bool:
     return True
 
 
-def _loader_file(doc, location):
-    """Thor's own GtkSource.File for a doc, so its mtime tracking updates."""
-    try:
-        gfile = doc.get_file()
-    except Exception:
-        gfile = None
-    if gfile is not None:
-        return gfile
-    if GtkSource is None:
-        return None
-    gfile = GtkSource.File.new()
-    gfile.set_location(location)
-    return gfile
-
-
 def doc_file_path(doc) -> str | None:
     """Local filesystem path for a document, or None for untitled/remote."""
     location = doc_location(doc)
@@ -496,68 +466,30 @@ def doc_file_path(doc) -> str | None:
 
 
 def buffer_bytes(doc) -> bytes | None:
-    """Buffer content as UTF-8 bytes, or None (soft-only)."""
+    """The bytes saving *doc* would write, or None when it can't be encoded."""
     try:
-        text = doc.get_text(doc.get_start_iter(), doc.get_end_iter(), False)
-    except Exception:
-        return None
-    try:
-        return text.encode("utf-8")
-    except Exception:
-        return None
-
-
-def read_file_bytes(path: str, cap: int = _COMPARE_CAP_BYTES) -> bytes | None:
-    """Raw file bytes up to cap, or None when missing/unreadable/too big."""
-    try:
-        size = os.path.getsize(path)
-    except Exception as e:
-        logger.debug("stat failed for %s: %r", path, e, exc_info=True)
-        return None
-    if size > cap:
-        logger.debug("skip compare for %s: %d bytes > %d cap", path, size, cap)
-        return None
-    try:
-        with open(path, "rb") as f:
-            return f.read()
-    except Exception as e:
-        logger.debug("read failed for %s: %r", path, e, exc_info=True)
+        return doc.to_bytes()
+    except fileio.EncodingSaveError:
         return None
 
 
 def file_differs(doc, path: str) -> bool | None:
-    """True when file content differs from the buffer.
+    """True when the file's bytes differ from what saving *doc* would write.
 
-    None means "cannot tell" (unreadable file or buffer); callers treat that
-    as "do not reload", except oversized files which compare as differing so
-    large clean buffers still reload.
-
-    Tolerates one trailing-newline difference: GtkSource keeps the final
-    newline implicit, so a freshly loaded buffer always compares one ``\\n``
-    short of the on-disk bytes.
+    None means "cannot tell" (unreadable file, or text the file's encoding
+    can't represent); callers must not reload then.
     """
-    try:
-        size = os.path.getsize(path)
-    except Exception as e:
-        logger.debug("stat failed for %s: %r", path, e, exc_info=True)
-        return None
-    if size > _COMPARE_CAP_BYTES:
-        # Keep the reload (a clean large buffer should still pick up an
-        # external change) but say so instead of silently forcing True.
-        logger.debug(
-            "large file %s (%d bytes > %d cap): treating as differs without compare",
-            path, size, _COMPARE_CAP_BYTES,
-        )
-        return True
-    data = read_file_bytes(path)
-    if data is None:
-        return None
     content = buffer_bytes(doc)
     if content is None:
         return None
-    if data == content or data == content + b"\n":
-        return False
-    return True
+    try:
+        if os.path.getsize(path) != len(content):
+            return True
+        with open(path, "rb") as f:
+            return f.read() != content
+    except OSError:
+        logger.debug("cannot compare %s", path, exc_info=True)
+        return None
 
 
 def _watched_events() -> set:
@@ -585,7 +517,6 @@ class AutoReloadManager:
         self._signal_ids: list = []
         self._monitors: dict = {}
         self._pending: dict = {}
-        self._loading: set = set()
         self._attach(window)
 
     def _attach(self, window) -> None:
@@ -666,80 +597,19 @@ class AutoReloadManager:
         return self._check_and_reload(window, doc, reason="externally modified")
 
     def _reload_doc(self, window, doc, location, reason: str) -> bool:
-        # Save-vs-external race: re-check clean state synchronously before
-        # starting the async load. The user may have typed between the
-        # monitor event and now; never clobber unsaved edits.
-        if not should_reload(doc):
-            try:
-                if doc.get_modified():
-                    mark_conflict(window, doc)
-            except Exception:
-                pass
-            return False
-        if GtkSource is None or GLib is None:
-            return False
         try:
-            path = location.get_path()
-        except Exception:
-            path = None
-        if path is not None and path in self._loading:
+            # Synchronous, so the user can't type halfway through.
+            pos = snapshot_position(window, doc)
+            doc.load(location, missing_ok=False)
+        except fileio.FileLoadError as e:
+            logger.warning("not reloading %s (%s): %s", location.get_path(), reason, e)
             return False
-        try:
-            gfile = _loader_file(doc, location)
-            if gfile is None:
-                return False
-            loader = GtkSource.FileLoader.new(doc, gfile)
-        except Exception as e:
-            logger.debug(f"reload setup failed: {e!r}")
-            return False
-        pos = snapshot_position(window, doc)
-        if path is not None:
-            self._loading.add(path)
-        holder = {"loader": loader}
-
-        def _done(src, result, _user_data=None):
-            holder.pop("loader", None)
-            if path is not None:
-                self._loading.discard(path)
-            # TOCTOU re-check: the user may have typed while the async load
-            # was in flight. Confirm the buffer is still clean before
-            # finalising the load, otherwise keep the user's fresh edits.
-            try:
-                if not should_reload(doc):
-                    logger.debug("reload done: buffer dirty now, keeping user edits")
-                    try:
-                        if doc.get_modified():
-                            mark_conflict(window, doc)
-                    except Exception:
-                        pass
-                    return
-            except Exception as e:
-                logger.debug("reload done: should_reload re-check failed: %r", e, exc_info=True)
-                return
-            try:
-                ok = loader.load_finish(result)
-            except Exception as e:
-                logger.debug(f"reload load failed: {e!r}")
-                return
-            if not ok:
-                return
-            restore_position(window, doc, pos)
-            try:
-                if path is not None:
-                    mtime = _file_mtime(path)
-                    if mtime is not None:
-                        _baselines[path] = mtime
-            except Exception:
-                pass
-            self._clear_modified_state(window, doc)
-        try:
-            loader.load_async(GLib.PRIORITY_DEFAULT, None, None, None, _done, None)
-        except Exception as e:
-            holder.pop("loader", None)
-            if path is not None:
-                self._loading.discard(path)
-            logger.debug(f"reload start failed: {e!r}")
-            return False
+        restore_position(window, doc, pos)
+        path = location.get_path()
+        mtime = _file_mtime(path) if path else None
+        if mtime is not None:
+            _baselines[path] = mtime
+        self._clear_modified_state(window, doc)
         return True
 
     def _clear_modified_state(self, window, doc) -> None:
@@ -774,11 +644,9 @@ class AutoReloadManager:
 
     def _check_and_reload(self, window, doc, reason: str) -> bool:
         if not should_reload(doc):
-            try:
-                if doc_location(doc) is not None and doc.get_modified():
-                    mark_conflict(window, doc)
-            except Exception:
-                pass
+            # Unsaved edits: keep them, and flag it if the file moved on too.
+            if doc_location(doc) is not None and has_save_conflict(window, doc):
+                mark_conflict(window, doc)
             return False
         location = doc_location(doc)
         if location is None:
@@ -830,6 +698,9 @@ class AutoReloadManager:
         for path in list(self._monitors):
             if path not in wanted:
                 self._unwatch(path)
+                # A reopened file starts from whatever is on disk then.
+                _baselines.pop(path, None)
+                _conflicts.discard(path)
         for path in wanted:
             _ensure_baseline(path)
             if path not in self._monitors:

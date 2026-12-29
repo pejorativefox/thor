@@ -1,8 +1,7 @@
-"""C# feature settings — stored in the ``[csharp]`` section of state.toml.
+"""C# feature settings — the ``[csharp]`` section of settings.toml.
 
-Thor keeps one user config file (``$XDG_CONFIG_HOME/thor/state.toml``):
-window state in the flat keys, feature settings in TOML sections. This
-store is a thin view over the ``[csharp]`` section; values from the
+Values an older version stored in state.toml apply until the same key is
+set in settings.toml; values from the
 legacy plugin-era INI (``~/.config/thor/plugins/thor-csharp/settings.ini``)
 are honored as fallback defaults until the user saves anything new.
 """
@@ -98,6 +97,12 @@ class SettingsStore:
                 data.update(_load_legacy_ini(_legacy_ini_path()))
         except Exception as e:
             logger.debug(f"settings load failed: {e!r}", exc_info=True)
+        if self._path is None:
+            from .. import settings
+
+            user = settings.current().section(SECTION)
+            data.update({k: v for k, v in user.items()
+                         if k in DEFAULTS and type(v) is type(DEFAULTS[k])})
         self._data = data
         return dict(self._data)
 

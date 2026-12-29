@@ -2,7 +2,7 @@
 """Font selection for editor, terminal and side panel.
 
 Native ``Gtk.FontChooserDialog`` opened from the command palette; choices
-persist in the existing window/panel state (``state.toml``) and are
+persist in ``settings.toml`` (older versions: ``state.toml``) and are
 re-applied at startup. Headless-safe: pure get/set works without a
 display, all GTK/Pango work is guarded.
 """
@@ -34,34 +34,26 @@ _CACHE: dict[str, str] = {}
 
 
 def _seed_cache() -> dict[str, str]:
-    if _CACHE:
-        return _CACHE
-    try:
+    if not _CACHE:
+        from . import settings
         from .state import load_state
 
-        saved = load_state()
-    except Exception:
-        saved = {}
-    for kind in KINDS:
-        try:
-            val = saved.get(KEYS[kind], "")
-        except Exception:
-            val = ""
-        _CACHE[kind] = val if isinstance(val, str) else ""
+        legacy = load_state()
+        for kind, key in KEYS.items():
+            chosen = settings.current().explicit("appearance", key)
+            _CACHE[kind] = legacy[key] if chosen is None else chosen
     return _CACHE
+
+
+def reload(window) -> None:
+    """Pick up fonts changed in settings.toml."""
+    _CACHE.clear()
+    apply_all(window)
 
 
 def current(kind: str, window=None) -> str:
     """Active font desc for *kind*; "" means system default."""
-    if window is not None:
-        try:
-            val = getattr(window, "_panel_state", {}).get(KEYS[kind], "")
-            if isinstance(val, str) and val:
-                return val
-        except Exception:
-            pass
-    _seed_cache()
-    return _CACHE.get(kind, "")
+    return _seed_cache().get(kind, "")
 
 
 def _font_desc(desc: str):
@@ -170,24 +162,11 @@ def set_font(window, kind: str, desc: str) -> bool:
     """Persist *desc* for *kind* and apply immediately. Never raises."""
     if kind not in KEYS or not isinstance(desc, str):
         return False
-    _seed_cache()[kind] = desc
-    if window is not None:
-        try:
-            state = getattr(window, "_panel_state", None)
-            if isinstance(state, dict):
-                state[KEYS[kind]] = desc
-        except Exception:
-            logger.debug("font persist failed", exc_info=True)
-        try:
-            from .state import save_state
+    from . import settings
 
-            save_state(getattr(window, "_panel_state", {}))
-        except Exception:
-            logger.debug("font save failed", exc_info=True)
-        try:
-            apply_all(window)
-        except Exception:
-            logger.debug("font apply failed", exc_info=True)
+    _seed_cache()[kind] = desc
+    settings.set_value("appearance", KEYS[kind], desc)
+    apply_all(window)
     return True
 
 
