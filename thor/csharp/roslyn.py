@@ -20,7 +20,6 @@ import os
 import threading
 from typing import Callable, Dict, List, Optional
 
-from . import dotnet_cli
 from .lsp_transport import LspTransport, PendingRequests
 
 logger = logging.getLogger(__name__)
